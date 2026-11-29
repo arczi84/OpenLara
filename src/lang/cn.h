@@ -50,6 +50,9 @@ const char *STR_CN[] = { "简体中文"
 // save game page
     , "存档吗?"
     , "现在位置"
+    , "存档"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "游戏"
     , "地图"
@@ -464,6 +467,9 @@ const char *STR_CN[] = { "\x11\x02\x8A\x02\x6C\x01\x54\x03\x02\xFF\xFF"
 // save game page
     , "\x11\x01\x5F\x01\xC2\x01\x49\xFF\xFF""?"
     , "\x11\x01\x52\x01\x0B\x01\x7A\x03\x64\xFF\xFF"
+    , "\x11\x01\x5F\x01\xC2\xFF\xFF"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "\x11\x01\x40\x01\xBB\xFF\xFF"
     , "\x11\x01\x2D\x02\x84\xFF\xFF"

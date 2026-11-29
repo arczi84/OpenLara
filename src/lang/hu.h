@@ -49,6 +49,9 @@ const char *STR_HU[] = { ""
 // save game page
     , "J)at)ek ment)ese?"
     , "Aktu)alis poz)ici)o"
+    , "J)at)ek ment)ese"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "J)at)ek"
     , "T)erk)ep"

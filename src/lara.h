@@ -4696,6 +4696,10 @@ struct Lara : Character {
             sm.getBox(true, m.rotation, meshBox);
             meshBox.translate(vec3(float(m.x), float(m.y), float(m.z)));
             if (!box.intersect(meshBox)) continue;
+            // TR2 (TRX Collide_CollideStaticObjects): boxes that only touch do not collide; a floor plate static whose top is
+            // the ledge Lara pulls up onto (Living Quarters pistons) pushed her back off the ledge
+            if ((level->version & TR::VER_TR2) && (box.max.y <= meshBox.min.y || box.min.y >= meshBox.max.y ||
+                box.max.x <= meshBox.min.x || box.min.x >= meshBox.max.x || box.max.z <= meshBox.min.z || box.min.z >= meshBox.max.z)) continue;
 
             collisionOffset += meshBox.pushOut2D(box);
         }
@@ -4835,7 +4839,8 @@ struct Lara : Character {
             offset.y += LARA_HEIGHT_WATER * 0.5f;
         }
 
-        collision = Collision(this, room, pos, offset, vel, radius, angleExt, minHeight, maxHeight, maxAscent, maxDescent);
+        bool hangLedge = standHang && hasLadders() && (state == STATE_HANG_LEFT || state == STATE_HANG_RIGHT);
+        collision = Collision(this, room, pos, offset, vel, radius, angleExt, minHeight, maxHeight, maxAscent, maxDescent, hangLedge);
 
         if (!standHang && (collision.side == Collision::LEFT || collision.side == Collision::RIGHT)) {
             float rot = TURN_WALL_Y * Core::deltaTime;

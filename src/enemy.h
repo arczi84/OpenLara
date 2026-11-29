@@ -3822,6 +3822,9 @@ struct EnemyTR2Swim : EnemyTR2 {
             return;
         }
 
+        vec3  oldPos  = pos;
+        int16 oldRoom = getRoomIndex();
+
         lift(waypoint.y - pos.y, TR2_LIFT_SPEED);
 
         int16 rIndex = getRoomIndex();
@@ -3833,6 +3836,24 @@ struct EnemyTR2Swim : EnemyTR2 {
         }
 
         Enemy::updatePosition();
+
+        // TRX creature.c underwater movement keeps a swimmer inside the room: it cannot move into a wall and stays
+        // between floor and ceiling (the diver at the start of Maria Doria swam through floors and walls)
+        const float margin = 128.0f;
+        TR::Level::FloorInfo info;
+        getFloorInfo(getRoomIndex(), pos, info);
+        if (info.floor - info.ceiling < margin * 2.0f || pos.y > info.floor + margin || pos.y < info.ceiling - margin) {
+            pos.x = oldPos.x; // blocked sideways: keep the height change only
+            pos.z = oldPos.z;
+            roomIndex = oldRoom;
+            updateRoom();
+            getFloorInfo(getRoomIndex(), pos, info);
+        }
+        if (info.floor - info.ceiling >= margin * 2.0f) {
+            if (pos.y > info.floor - margin)   pos.y = info.floor - margin;
+            if (pos.y < info.ceiling + margin) pos.y = info.ceiling + margin;
+            updateRoom();
+        }
     }
 };
 

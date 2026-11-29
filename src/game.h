@@ -189,6 +189,55 @@ void loadSettings(Stream *stream, void *userData) {
     Game::startLevel((Stream*)userData);
 }
 
+static bool userSlotsFileFound;
+
+static void readUserSlotsAsync(Stream *stream, void *userData) {
+    if (!stream)
+        return; // no numbered saves yet
+    userSlotsFileFound = true;
+    readUserSlots(stream);
+    delete stream;
+}
+
+static void importWriteAsync(Stream *stream, void *userData) {
+    if (stream) {
+        delete[] stream->data;
+        delete stream;
+    }
+}
+
+// the first start of the slot build: the current positions of savegame.dat (one
+// per game, made by 5 / F5 or a crystal) are copied into the numbered slots, so the
+// passport's slots show them; savegame.dat itself stays as it is
+static void importOldSaves() {
+    if (userSlotsFileFound)
+        return;
+    int imported = 0;
+    for (int i = 0; i < saveSlots.length; i++) {
+        const SaveSlot &s = saveSlots[i];
+        if (!s.isCheckpoint())
+            continue;
+        int free = -1;
+        for (int k = 0; k < USER_SLOTS && free < 0; k++)
+            if (!userSlots[k].size)
+                free = k;
+        if (free < 0)
+            break;
+        UserSlot &u = userSlots[free];
+        u.data   = new uint8[s.size];
+        u.size   = s.size;
+        u.number = ++userSlotCounter;
+        memcpy(u.data, s.data, s.size);
+        LOG("Import: savegame.dat current position (level %d) -> slot %d\n", int(s.getLevelID()), free + 1);
+        imported++;
+    }
+    if (!imported)
+        return;
+    int size;
+    uint8 *data = writeUserSlots(size);
+    osWriteSlot(new Stream(USER_SLOTS_FILENAME, (const char*)data, size, importWriteAsync, NULL));
+}
+
 static void readSlotAsync(Stream *stream, void *userData) {
     if (!stream) {
         saveResult = SAVE_RESULT_ERROR;
@@ -211,6 +260,8 @@ void readSlots() {
     saveResult = SAVE_RESULT_WAIT;
 
     osReadSlot(new Stream(SAVE_FILENAME, NULL, 0, readSlotAsync, NULL));
+    osReadSlot(new Stream(USER_SLOTS_FILENAME, NULL, 0, readUserSlotsAsync, NULL));
+    importOldSaves(); // the reads above are done (synchronous on the Amiga and here)
 }
 
 namespace Game {
@@ -370,15 +421,23 @@ namespace Game {
         }
     #endif
 
-        if (Input::down[ik5] && !inventory->isActive()) {
-            if (level->players[0]->canSaveGame())
-                quickSave();
-            Input::down[ik5] = false;
+        // quick save: 5 or F5 (CD32 pad Play + L), or a slot of the passport's "Save Game" page
+        if ((Input::down[ik5] || Input::down[ikF5] || inventory->pendingSave) && !inventory->isActive()) {
+            if (level->players[0]->canSaveGame()) {
+                if (inventory->pendingSave && inventory->pendingSlot >= 0)
+                    level->saveUserSlot(inventory->pendingSlot);
+                else
+                    quickSave();
+            }
+            Input::down[ik5] = Input::down[ikF5] = false;
+            inventory->pendingSave = false;
+            inventory->pendingSlot = -1;
         }
 
-        if (Input::down[ik9] && !inventory->isActive()) {
+        // quick load: 9 or F9 (CD32 pad Play + R)
+        if ((Input::down[ik9] || Input::down[ikF9]) && !inventory->isActive()) {
             quickLoad();
-            Input::down[ik9] = false;
+            Input::down[ik9] = Input::down[ikF9] = false;
         }
 
         if (!level->level.isCutsceneLevel())

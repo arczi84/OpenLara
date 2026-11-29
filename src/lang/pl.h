@@ -49,6 +49,9 @@ const char *STR_PL[] = { ""
 // save game page
     , "Zapisa)c gr|e?"
     , "Aktualna pozycja"
+    , "Zapisz gr|e"
+    , "- Puste miejsce -"
+    , "Nadpisa)c?"
 // inventory option
     , "Gra"
     , "Mapa"

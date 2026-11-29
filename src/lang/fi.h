@@ -49,6 +49,9 @@ const char *STR_FI[] = { "Suomi"
 // save game page
     , "Tallenna Peli?"
     , "Nykyinen Sijainti"
+    , "Tallenna Peli"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Peli"
     , "Kartta"

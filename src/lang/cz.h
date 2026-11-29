@@ -49,6 +49,9 @@ const char *STR_CZ[] = { ""
 // save game page
     , "Ulo{zit Hru?"
     , "Aktu)aln)i Pozice"
+    , "Ulo{zit Hru"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Hra"
     , "Mapa"

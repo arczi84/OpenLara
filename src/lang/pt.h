@@ -49,6 +49,9 @@ const char *STR_PT[] = { ""
 // save game page
     , "Salvar?"
     , "Posi|c+ao Atual"
+    , "Salvar"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Jogo"
     , "Mapa"

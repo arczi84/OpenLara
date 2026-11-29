@@ -60,6 +60,7 @@ struct IGame {
     virtual void         loadNextLevel() {}
     virtual void         saveGame(TR::LevelID id, bool checkpoint, bool updateStats) {}
     virtual void         loadGame(int slot) {}
+    virtual void         loadUserSlot(int index) {}
     virtual void         applySettings(const Core::Settings &settings)  {}
 
     virtual TR::Level*   getLevel()     { return NULL; }
@@ -192,6 +193,10 @@ struct Controller {
             flags.active  = 0;
             flags.reverse = true;
             activate();
+        } else if ((level->version & TR::VER_TR2) && e.isEnemy()) {
+            // TR2 (TRX Item_Initialise): a creature that is not active from the start stays hidden until its trigger
+            // activates it (activate() shows it); Maria Doria hid a goon by the green blocks this way
+            flags.invisible = true;
         }
 
         level->entities[entity].flags = flags;

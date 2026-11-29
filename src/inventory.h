@@ -27,6 +27,11 @@
 
 static const struct OptionItem *waitForKey = NULL;
 
+#define PASSPORT_RESTART_SLOT 0x7FFFFFF1u // in-game "Load Game" list: restart the level (its old passport page is "Save Game" now)
+#define PASSPORT_USER_LOAD    0x7FFFFE00u // + slot: "Load Game" row of numbered slot
+#define PASSPORT_USER_SAVE    0x7FFFFF00u // + slot: "Save Game" row of numbered slot
+#define PASSPORT_ROWS         8           // slot rows shown at once, the list scrolls
+
 #ifdef AMIGA_PORT
 static const char *getAmigaResolutionName(uint8 value) {
     static const char *names[] = {
@@ -46,6 +51,7 @@ struct OptionItem {
         TYPE_BUTTON,
         TYPE_PARAM,
         TYPE_KEY,
+        TYPE_SLOT,  // numbered save slot: level name left, save number (icon) right
     } type;
     StringID title;
     int32    offset;
@@ -141,6 +147,17 @@ struct OptionItem {
             case TYPE_BUTTON  : {
                 const char *caption = STR[offset ? StringID(offset) : title];
                 UI::textOut(vec2(x, y), caption, UI::aCenter, w);
+                break;
+            }
+            case TYPE_SLOT : {
+                const char *caption = STR[StringID(offset)];
+                if (icon && offset != STR_OVERWRITE_SLOT) {
+                    char num[16];
+                    sprintf(num, "%d", int(icon));
+                    UI::textOut(vec2(x + 8.0f, y), caption, UI::aLeft, w - 16.0f);
+                    UI::textOut(vec2(x + 8.0f, y), num, UI::aRight, w - 16.0f);
+                } else
+                    UI::textOut(vec2(x, y), caption, UI::aCenter, w);
                 break;
             }
             case TYPE_PARAM : 
@@ -289,6 +306,9 @@ struct Inventory {
     bool        creditsDone;
     float       changeTimer;
     TR::LevelID nextLevel; // toggle result
+    bool        pendingSave; // passport "Save Game": game saves once the inventory is closed
+    int         pendingSlot; // numbered slot for pendingSave, -1 = quick save
+    int         passScroll;  // first slot row shown in the passport list
     ControlKey  lastKey;
 
     mat4        head;
@@ -306,6 +326,7 @@ struct Inventory {
         vec4                params;
 
         Array<OptionItem>   optLoadSlots;
+        Array<OptionItem>   optSaveSlots;
 
         struct Desc {
             StringID    str;
@@ -393,9 +414,17 @@ struct Inventory {
 
         void initLoadSlots(TR::Level *level) {
             optLoadSlots.clear();
-            optLoadSlots.push(OptionItem( OptionItem::TYPE_TITLE,  STR_SELECT_LEVEL ));
+            optLoadSlots.push(OptionItem( OptionItem::TYPE_TITLE,  STR_LOAD_GAME ));
             optLoadSlots.push(OptionItem( ));
 
+            optSaveSlots.clear();
+            if (!level->isTitle()) {
+                optSaveSlots.push(OptionItem( OptionItem::TYPE_TITLE,  STR_SAVE_GAME_OPT ));
+                optSaveSlots.push(OptionItem( ));
+            }
+
+            // the saves of savegame.dat first (the current position and the level starts,
+            // as before the numbered slots: they were hidden below 16 empty rows)
             for (int i = 0; i < saveSlots.length; i++) {
                 const SaveSlot &slot = saveSlots[i];
 
@@ -408,6 +437,34 @@ struct Inventory {
                 item.type   = OptionItem::TYPE_BUTTON;
                 item.offset = slot.isCheckpoint() ? STR_CURRENT_POSITION : TR::LEVEL_INFO[id].title;
                 item.color  = i; // color as slot index
+                optLoadSlots.push(item);
+            }
+
+            // numbered slots (TR1 Remastered): level name and save number, or empty
+            for (int i = 0; i < USER_SLOTS; i++) {
+                const UserSlot &u = userSlots[i];
+                bool used = u.size && TR::getGameVersionByLevel(u.getLevelID()) == (level->version & TR::VER_VERSION);
+                OptionItem item;
+                item.type   = OptionItem::TYPE_SLOT;
+                item.title  = StringID(used ? TR::LEVEL_INFO[u.getLevelID()].title : STR_EMPTY_SLOT);
+                item.offset = item.title;
+                item.icon   = used ? u.number : 0;
+                item.color  = PASSPORT_USER_LOAD + i;
+                if (used) // the Load page lists saves only; empty slots are for the Save page
+                    optLoadSlots.push(item);
+                if (!level->isTitle()) {
+                    item.color = PASSPORT_USER_SAVE + i;
+                    optSaveSlots.push(item);
+                }
+            }
+
+
+            // passport page 2 is "Save Game" in-game, so "Restart Level" ends the load list
+            if (!level->isTitle()) {
+                OptionItem item;
+                item.type   = OptionItem::TYPE_BUTTON;
+                item.offset = STR_RESTART_LEVEL;
+                item.color  = PASSPORT_RESTART_SLOT;
                 optLoadSlots.push(item);
             }
 /*
@@ -471,6 +528,10 @@ struct Inventory {
         const OptionItem* getOptions(int &optCount) const {
             switch (type) {
                 case TR::Entity::INV_PASSPORT :
+                    if (value == 1 && optSaveSlots.length) {
+                        optCount = optSaveSlots.length;
+                        return optSaveSlots.items;
+                    }
                     if (value != 0) return NULL;
                     optCount = optLoadSlots.length;
                     return optLoadSlots.items;
@@ -538,7 +599,7 @@ struct Inventory {
             uint8 &value = *((uint8*)settings + opt->offset);
 
             switch (key) {
-                case cAction : return (opt->type == OptionItem::TYPE_BUTTON || opt->type == OptionItem::TYPE_KEY) ? opt : NULL;
+                case cAction : return (opt->type == OptionItem::TYPE_BUTTON || opt->type == OptionItem::TYPE_KEY || opt->type == OptionItem::TYPE_SLOT) ? opt : NULL;
                 case cUp     : nextSlot(slot, -1); break;
                 case cDown   : nextSlot(slot, +1); break;
                 case cLeft   :
@@ -703,7 +764,7 @@ struct Inventory {
         }
     }
 
-    Inventory() : game(NULL), title(NULL), itemsCount(0) {
+    Inventory() : game(NULL), title(NULL), itemsCount(0), pendingSave(false), pendingSlot(-1), passScroll(0) {
         memset(background, 0, sizeof(background));
         reset();
     }
@@ -1138,9 +1199,14 @@ struct Inventory {
             if (key == cRight && item->value < 2) { item->value++; item->anim->dir =  1.0f; game->playSound(TR::SND_INV_PAGE); }
 
             if (item->value != oldValue) {
-                slot = 0;
-                item->nextSlot(slot, -1);
+                slot = -1;
+                item->nextSlot(slot, 1);
+                passScroll = 0;
             }
+
+            if (key == cUp || key == cDown) // a pending "Overwrite?" goes back to the level name
+                for (int i = 0; i < item->optSaveSlots.length; i++)
+                    item->optSaveSlots[i].offset = item->optSaveSlots[i].title;
 
             if (key == cAction && phaseChoose == 1.0f && item->value != 0) {
                 TR::LevelID id = level->id;
@@ -1148,14 +1214,7 @@ struct Inventory {
                     case 1 : {
                         if (level->isTitle()) { // start new game
                             nextLevel = level->getStartId();
-                        } else { // restart level
-                            int slot = getSaveSlot(id, false);
-                            if (slot > -1)
-                                game->loadGame(slot);
-                            else
-                                nextLevel = id; 
-                            toggle();
-                        }
+                        } // in-game: "Save Game" page, its slot list saves (optionChanged)
                         break;
                     }
                     case 2 : 
@@ -1188,6 +1247,39 @@ struct Inventory {
 
     void optionChanged(Item *item, const OptionItem *opt, Core::Settings &settings) {
         if (item->type == TR::Entity::INV_PASSPORT) {
+            if (opt->type == OptionItem::TYPE_SLOT) {
+                if (opt->color >= PASSPORT_USER_SAVE) {
+                    int index = int(opt->color - PASSPORT_USER_SAVE);
+                    OptionItem *o = (OptionItem*)opt;
+                    if (o->icon && o->offset != STR_OVERWRITE_SLOT) { // used slot: ask first
+                        o->offset = STR_OVERWRITE_SLOT;
+                        return;
+                    }
+                    pendingSave = true;
+                    pendingSlot = index;
+                } else {
+                    int index = int(opt->color - PASSPORT_USER_LOAD);
+                    if (!opt->icon)
+                        return; // empty slot
+                    game->loadUserSlot(index);
+                }
+                item->anim->dir = -1.0f;
+                item->value = -100;
+                toggle();
+                return;
+            }
+            if (opt->color == PASSPORT_RESTART_SLOT) {
+                TR::LevelID id = game->getLevel()->id;
+                int slot = getSaveSlot(id, false);
+                if (slot > -1)
+                    game->loadGame(slot);
+                else
+                    nextLevel = id;
+                item->anim->dir = -1.0f;
+                item->value = -100;
+                toggle();
+                return;
+            }
         #ifdef _DEBUG
             if (int(opt->color) < 0)
                 nextLevel = TR::LevelID(-int(opt->color));
@@ -1697,7 +1789,7 @@ struct Inventory {
             if (item->value == 1) str = STR_START_GAME;
             if (item->value == 2) str = STR_EXIT_GAME;
         } else {
-            if (item->value == 1) str = STR_RESTART_LEVEL;
+            if (item->value == 1) str = STR_SAVE_GAME_OPT;
             if (item->value == 2) str = STR_EXIT_TO_TITLE;
         }
 
@@ -1709,7 +1801,7 @@ struct Inventory {
         if (item->value > 0) UI::specOut(vec2((UI::width - tw) * 0.5f - 32.0f + eye, 480 - 32), 108);
         if (item->value < 2) UI::specOut(vec2((UI::width + tw) * 0.5f + 16.0f + eye, 480 - 32), 109);
 
-        if (item->value != 0) return;
+        if (item->value != 0 && !(item->value == 1 && item->optSaveSlots.length)) return;
 
         if (slot == -1) {
             //
@@ -1725,7 +1817,8 @@ struct Inventory {
             return;
 
         float width  = 320.0f;
-        float height = optionsCount * LINE_HEIGHT + 8;
+        int   rows   = (item->type == TR::Entity::INV_PASSPORT && optionsCount > 2 + PASSPORT_ROWS) ? 2 + PASSPORT_ROWS : optionsCount;
+        float height = rows * LINE_HEIGHT + 8;
 
         if (item->type == TR::Entity::INV_CONTROLS || item->type == TR::Entity::INV_DETAIL)
             width += 80;
@@ -1740,6 +1833,29 @@ struct Inventory {
         width -= 16.0f;
 
         Core::Settings &stg = item->getSettings(this);
+
+        if (item->type == TR::Entity::INV_PASSPORT && optionsCount > 2 + PASSPORT_ROWS) {
+            // title rows stay, PASSPORT_ROWS slot rows scroll with the cursor
+            if (slot >= 2) {
+                if (slot - 2 < passScroll) passScroll = slot - 2;
+                if (slot - 2 >= passScroll + PASSPORT_ROWS) passScroll = slot - 2 - PASSPORT_ROWS + 1;
+            }
+            int maxScroll = optionsCount - 2 - PASSPORT_ROWS;
+            if (passScroll > maxScroll) passScroll = maxScroll;
+            if (passScroll < 0) passScroll = 0;
+
+            for (int i = 0; i < 2; i++)
+                y = options[i].render(x, y, width, slot == i, &stg);
+            for (int i = 2 + passScroll; i < 2 + passScroll + PASSPORT_ROWS; i++)
+                y = options[i].render(x, y, width, slot == i, &stg);
+
+            if (passScroll > 0)
+                UI::textOut(vec2(x, y - (PASSPORT_ROWS + 1) * LINE_HEIGHT + 4.0f), "...", UI::aRight, width);
+            if (passScroll < maxScroll)
+                UI::textOut(vec2(x, y - 6.0f), "...", UI::aRight, width);
+            return;
+        }
+
         for (int i = 0; i < optionsCount; i++)
             y = options[i].render(x, y, width, slot == i, &stg);
     }

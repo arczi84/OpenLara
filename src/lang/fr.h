@@ -49,6 +49,9 @@ const char *STR_FR[] = { ""
 // save game page
     , "Sauver le jeu?"
     , "Charger Partie"
+    , "Sauver le jeu"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Jeu"
     , "Carte"

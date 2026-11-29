@@ -53,6 +53,9 @@ const char *STR_RU[] = { ""
 // save game page
     , "Сохранить игру?"
     , "Текущая позиция"
+    , "Сохранить игру"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Игра"
     , "Карта"

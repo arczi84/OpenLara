@@ -49,6 +49,9 @@ const char *STR_SV[] = { ""
 // save game page
     , "Spara Spel?"
     , "Nuvarande Position"
+    , "Spara Spel"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Spel"
     , "Karta"

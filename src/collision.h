@@ -15,9 +15,12 @@ struct Collision {
         float floor, ceiling;
     } info[4];
 
-    Collision() : side(NONE) {}
+    bool ledgeOnly; // TR2 hang shimmy: like TRX, only the ledge floor in front of the hands decides, a low ceiling over the ledge
+                    // does not stop her (the body test at her own position still catches real walls)
 
-    Collision(Controller *controller, int roomIndex, vec3 &pos, const vec3 &offset, const vec3 &velocity, float radius, float angle, int minHeight, int maxHeight, int maxAscent, int maxDescent) {
+    Collision() : side(NONE), ledgeOnly(false) {}
+
+    Collision(Controller *controller, int roomIndex, vec3 &pos, const vec3 &offset, const vec3 &velocity, float radius, float angle, int minHeight, int maxHeight, int maxAscent, int maxDescent, bool ledgeOnly = false) : ledgeOnly(ledgeOnly) {
         if (velocity.x > 0.0f || velocity.z > 0.0f)
             angle = normalizeAngle(PI2 + vec2(velocity.z, velocity.x).angle());
         pos += velocity;
@@ -51,7 +54,7 @@ struct Collision {
         }
 
         float hCell = info[NONE].ceiling - (hpos.y - maxHeight);
-        if (hCell > 0) {
+        if (hCell > 0 && !ledgeOnly) {
             if (hCell > 128) {
                 pos.x -= velocity.x;
                 pos.z -= velocity.z;
@@ -94,7 +97,7 @@ struct Collision {
         inf.ceiling   = info.ceiling;
         inf.climb     = info.climb;
 
-        if ((info.ceiling == info.floor) ||  (info.floor - info.ceiling < height) || (pos.y - info.floor > maxAscent) || (info.floor - pos.y > maxDescent) || (info.ceiling > pos.y) ||
+        if ((info.ceiling == info.floor && !ledgeOnly) || (info.floor - info.ceiling < height && !ledgeOnly) || (pos.y - info.floor > maxAscent) || (info.floor - pos.y > maxDescent) || (info.ceiling > pos.y && !ledgeOnly) ||
             (maxAscent == maxDescent && (maxAscent <= 256 + 128) && (abs(info.slantX) > 2 || abs(info.slantZ) > 2))) {
             this->side = side;
             return true;

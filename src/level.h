@@ -328,6 +328,56 @@ struct Level : IGame {
         loadSlot = slot;
     }
 
+    static void userSlotsWriteAsync(Stream *stream, void *userData) {
+        if (stream) {
+            delete[] stream->data;
+            delete stream;
+        } else
+            UI::showHint(STR_HINT_SAVING_ERROR, 3.0f);
+    }
+
+    // passport "Save Game" page: the current position into numbered slot index
+    // (also becomes the quick save, as with 5 / F5)
+    void saveUserSlot(int index) {
+        if (index < 0 || index >= USER_SLOTS)
+            return;
+        saveGame(level.id, true, false);
+        int i = getSaveSlot(level.id, true);
+        if (i < 0)
+            return;
+        const SaveSlot &s = saveSlots[i];
+        UserSlot &u = userSlots[index];
+        delete[] u.data;
+        u.data   = new uint8[s.size];
+        u.size   = s.size;
+        u.number = ++userSlotCounter;
+        memcpy(u.data, s.data, s.size);
+
+        int size;
+        uint8 *data = writeUserSlots(size);
+        LOG("Save Slot %d (#%d)...\n", index + 1, u.number);
+        osWriteSlot(new Stream(USER_SLOTS_FILENAME, (const char*)data, size, userSlotsWriteAsync, this));
+    }
+
+    // passport "Load Game" page: the slot becomes the current checkpoint and is loaded
+    virtual void loadUserSlot(int index) {
+        if (index < 0 || index >= USER_SLOTS || !userSlots[index].size)
+            return;
+        const UserSlot &u = userSlots[index];
+        TR::LevelID id = u.getLevelID();
+        removeSaveSlot(id, true);
+        SaveSlot s;
+        s.size = u.size;
+        s.data = new uint8[u.size];
+        memcpy(s.data, u.data, u.size);
+        saveSlots.push(s);
+        saveSlots.sort();
+        int i = getSaveSlot(id, true);
+        LOG("Load Slot %d (#%d)...\n", index + 1, u.number);
+        if (i > -1)
+            loadGame(i);
+    }
+
     void clearInventory() {
         int i = inventory->itemsCount;
 

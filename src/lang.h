@@ -60,6 +60,9 @@ enum StringID {
 // save game page
     , STR_SAVEGAME
     , STR_CURRENT_POSITION
+    , STR_SAVE_GAME_OPT
+    , STR_EMPTY_SLOT
+    , STR_OVERWRITE_SLOT
 // inventory option
     , STR_GAME
     , STR_MAP

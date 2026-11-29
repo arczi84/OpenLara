@@ -49,6 +49,9 @@ const char *STR_EN[] = { ""
 // save game page
     , "Save Game?"
     , "Current Position"
+    , "Save Game"
+    , "- Empty Slot -"
+    , "Overwrite?"
 // inventory option
     , "Game"
     , "Map"

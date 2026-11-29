@@ -178,6 +178,72 @@ void removeSaveSlot(TR::LevelID levelID, bool checkpoint) {
     }
 }
 
+// numbered save slots of the passport (as in TR1 Remastered), kept in their own
+// file so savegame.dat stays readable by older builds
+#define USER_SLOTS          16
+#define USER_SLOTS_FILENAME "saveslot.dat"
+#define USER_SLOTS_MAGIC    FOURCC("OLU1")
+
+struct UserSlot {
+    uint32 size;   // 0 = empty
+    uint32 number; // save counter shown next to the level name
+    uint8  *data;  // checkpoint save (same layout as a SaveSlot)
+
+    TR::LevelID getLevelID() const {
+        return TR::LevelID(((SaveStats*)data)->level);
+    }
+};
+
+UserSlot userSlots[USER_SLOTS];
+uint32   userSlotCounter;
+
+void readUserSlots(Stream *stream) {
+    uint32 magic, count;
+    if (stream->size < 12 || stream->read(magic) != USER_SLOTS_MAGIC)
+        return;
+    stream->read(userSlotCounter);
+    stream->read(count);
+    for (uint32 i = 0; i < count && stream->pos + 8 <= stream->size; i++) {
+        uint32 size, number;
+        stream->read(size);
+        stream->read(number);
+        if (size > uint32(stream->size - stream->pos))
+            break;
+        uint8 *data = size ? new uint8[size] : NULL;
+        if (size)
+            stream->read(data, size);
+        if (i < USER_SLOTS) {
+            delete[] userSlots[i].data;
+            userSlots[i].size   = size;
+            userSlots[i].number = number;
+            userSlots[i].data   = data;
+        } else
+            delete[] data;
+    }
+}
+
+uint8* writeUserSlots(int &size) {
+    size = 12;
+    for (int i = 0; i < USER_SLOTS; i++)
+        size += 8 + userSlots[i].size;
+
+    uint8 *data = new uint8[size];
+    uint8 *ptr  = data;
+    uint32 magic = USER_SLOTS_MAGIC, count = USER_SLOTS;
+    memcpy(ptr, &magic, 4);           ptr += 4;
+    memcpy(ptr, &userSlotCounter, 4); ptr += 4;
+    memcpy(ptr, &count, 4);           ptr += 4;
+    for (int i = 0; i < USER_SLOTS; i++) {
+        memcpy(ptr, &userSlots[i].size, 4);   ptr += 4;
+        memcpy(ptr, &userSlots[i].number, 4); ptr += 4;
+        if (userSlots[i].size) {
+            memcpy(ptr, userSlots[i].data, userSlots[i].size);
+            ptr += userSlots[i].size;
+        }
+    }
+    return data;
+}
+
 int getSaveSlot(TR::LevelID levelID, bool checkpoint) {
     TR::Version version = TR::getGameVersionByLevel(levelID);
 
