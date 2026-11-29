@@ -5302,7 +5302,8 @@ namespace TR {
                         break;
                     default :
                         cutMatrix.translate(vec3(float(e.x), float(e.y), float(e.z)));
-                        cutMatrix.rotateY(e.rotation);
+                        // TR2: the scene is not turned by the angle of the cutscene item (CUT3: Lara knelt beside the monk)
+                        cutMatrix.rotateY((version & VER_TR2) ? 0.0f : float(e.rotation));
                 }
             }
         }

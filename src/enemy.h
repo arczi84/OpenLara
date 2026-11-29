@@ -3691,13 +3691,36 @@ struct EnemyTR2 : Human {
         return state == info.attack || state == info.attackRun;
     }
 
+    // TR2 swimmers bite when their jaw touches Lara (TRX shark.c / eel.c / barracuda.c touch bits), not at a
+    // distance from their middle: a shark is long, and in the narrow rooms of the wreck its middle never came
+    // close enough, so it bit without doing damage
+    bool jawTouch() {
+        int joint;
+        switch (getEntity().type) {
+            case TR::Entity::ENEMY_SHARK    : joint = 13; break;
+            case TR::Entity::ENEMY_BARACUDA : joint = 7;  break;
+            case TR::Entity::ENEMY_MORAY_1  :
+            case TR::Entity::ENEMY_MORAY_2  : joint = 8;  break;
+            default : return false;
+        }
+        if (!target || !getModel() || joint >= getModel()->mCount)
+            return false;
+        Box box = target->getBoundingBox();
+        box.min -= vec3(128.0f);
+        box.max += vec3(128.0f);
+        return box.contains(getJoint(joint).pos);
+    }
+
     void attack() {
-        if (attackDone || animation.frameIndex < animation.framesCount / 2)
+        if (attackDone)
+            return;
+        bool touch = info.joint < 0 && jawTouch(); // a swimmer bites as soon as its jaw reaches Lara
+        if (!touch && animation.frameIndex < animation.framesCount / 2)
             return;
         attackDone = true;
         if (info.joint >= 0) {
             doShot(info.damage, vec3(0.0f, 270.0f, 40.0f));
-        } else if (targetDist < info.reach && targetCanAttack) {
+        } else if ((targetDist < info.reach && targetCanAttack) || touch) {
             bite(-1, vec3(0.0f), info.damage);
             game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), target->getJoint(rand() % target->getModel()->mCount).pos);
             game->playSound(TR::SND_HIT, target->pos, Sound::PAN);

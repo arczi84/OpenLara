@@ -196,7 +196,10 @@ struct Controller {
 
         level->entities[entity].flags = flags;
 
-        if (e.isLara() || e.isActor()) // Lara and cutscene entities is active by default
+        // TR2 objects 97..99 are mesh_swap_1..3 (meshes for swaps, never drawn), here they come in as CUT_1..CUT_3
+        if ((level->version & TR::VER_TR2) && e.type >= TR::Entity::CUT_1 && e.type <= TR::Entity::CUT_3)
+            flags.invisible = true;
+        else if (e.isLara() || e.isActor()) // Lara and cutscene entities is active by default
             activate();
     }
 
@@ -1367,7 +1370,10 @@ struct Controller {
     mat4 getMatrix() {
         const TR::Entity &e = getEntity();
 
-        if (level->isCutsceneLevel() && (e.isActor() || e.isLara()) && e.type != TR::Entity::CUT_4) 
+        // TR2 (TRX cutscene.c): only Lara stands at the scene origin with its angle; the other actors keep their own
+        // position and angle (Diving Area end: the monk was turned around Lara and lay beside her, out of shot)
+        if (level->isCutsceneLevel() && (e.isActor() || e.isLara()) && e.type != TR::Entity::CUT_4
+            && !((level->version & TR::VER_TR2) && !e.isLara()))
             return level->cutMatrix;
 
         if (!lockMatrix) {

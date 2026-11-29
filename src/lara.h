@@ -31,6 +31,10 @@
 
 #define LARA_HANG_OFFSET    724
 #define LADDER_HAND_OFFSET  120.0f
+#define TR2_SND_AUTOS       21  // TR2 sample ids (TRX catalog_samples.csv)
+#define TR2_SND_UZI_FIRE    43
+#define TR2_SND_M16_FIRE    78
+#define TR2_SND_M16_STOP    104
 #define LADDER_STEP         256.0f
 #define LADDER_FRAME_MID    29
 #define ZIPLINE_GRAB_POS    371.0f // TR2 AlignLaraPosition offset from the handle origin
@@ -387,6 +391,8 @@ struct Lara : Character {
     int         detonatorAnim;
     int         detonatorFrame;
     float       flareTimer;
+    int         wpnLoopSound; // looped TR2 fire sound playing (uzi, M16), stopped when the shots end
+    float       wpnLoopTime;
     int         flareRoom;
     Controller *vehicle;
     float       vehicleSpeed;
@@ -577,6 +583,8 @@ struct Lara : Character {
         detonator   = NULL;
         airlockFire = NULL;
         flareTimer  = 0.0f;
+        wpnLoopSound = 0;
+        wpnLoopTime  = 0.0f;
         levelEndTimer = 0.0f;
         flareRoom   = -1;
         camera = new Camera(game, this);
@@ -970,6 +978,17 @@ struct Lara : Character {
                     case Weapon::IS_FIRING : mask = JOINT_MASK_ARM_L3 | JOINT_MASK_ARM_R3 | JOINT_MASK_HEAD;  break;
                 }
                 break;
+            // TR2 rifles (TRX gun/rifle.c): drawn in the right hand, on the back when holstered; without them here
+            // Lara held nothing (M16, harpoon, grenade launcher)
+            case TR::Entity::M16     :
+            case TR::Entity::HARPOON :
+            case TR::Entity::GRENADE :
+                switch (wState) {
+                    case Weapon::IS_HIDDEN : mask = JOINT_MASK_CHEST;                             break;
+                    case Weapon::IS_ARMED  : mask = JOINT_MASK_ARM_R3;                            break;
+                    case Weapon::IS_FIRING : mask = JOINT_MASK_ARM_R3 | JOINT_MASK_HEAD;          break;
+                }
+                break;
             default : ;
         }
 
@@ -1135,6 +1154,14 @@ struct Lara : Character {
     }
 
     int wpnGetSound() {
+        if (hasLadders()) { // TR2 samples (TRX weapons.json5): autos, looped uzi and M16 fire
+            switch (wpnCurrent) {
+                case TR::Entity::MAGNUMS : return TR2_SND_AUTOS;
+                case TR::Entity::M16     : return TR2_SND_M16_FIRE;
+                case TR::Entity::UZIS    : return TR2_SND_UZI_FIRE;
+                default                  : ;
+            }
+        }
         switch (wpnCurrent) {
             case TR::Entity::PISTOLS : return TR::SND_PISTOLS_SHOT;
             case TR::Entity::SHOTGUN :
@@ -1261,6 +1288,12 @@ struct Lara : Character {
             saveStats.ammoUsed += (wpnRifle() ? 1 : 2);
 
             game->playSound(wpnGetSound(), pos, Sound::PAN);
+            // TR2 uzi and M16 fire sounds are loops that TR2 keeps alive while the gun fires; here they would
+            // play on forever at the spot: stop them once the shots end (M16: its stop sound)
+            if (hasLadders() && (wpnCurrent == TR::Entity::UZIS || wpnCurrent == TR::Entity::M16)) {
+                wpnLoopSound = wpnGetSound();
+                wpnLoopTime  = 0.25f;
+            }
             if (shots != hits)
                 game->playSound(TR::SND_RICOCHET, nearPos, Sound::PAN);
 
@@ -2362,7 +2395,9 @@ struct Lara : Character {
                     // a switch on a timed item whose time ran out (Venice gate under the clock) opens it again:
                     // TR2 would toggle it off here, so the next press showed the gate "closing" while it was closed
                     bool anti = info.trigger == TR::Level::Trigger::ANTIPAD || info.trigger == TR::Level::Trigger::ANTITRIGGER || info.trigger == TR::Level::Trigger::HEAVY_ANTITRIGGER;
-                    if (info.trigger == TR::Level::Trigger::SWITCH && expired)
+                    // Not for reversed items (40 Fathoms fire fields, on until switched off): there the switch coming
+                    // back after its time must toggle them back as in TR2, or the next pull left the fire burning
+                    if (info.trigger == TR::Level::Trigger::SWITCH && expired && !flags.reverse)
                         ;
                     else if (info.trigger == TR::Level::Trigger::SWITCH || info.trigger == TR::Level::Trigger::HEAVY_SWITCH)
                         flags.active ^= info.trigInfo.mask;
@@ -4369,6 +4404,16 @@ struct Lara : Character {
         
         camera->update();
         updateFlare();
+
+        if (wpnLoopSound) {
+            wpnLoopTime -= Core::deltaTime;
+            if (wpnLoopTime <= 0.0f || health <= 0.0f) {
+                Sound::stop(wpnLoopSound);
+                if (wpnLoopSound == TR2_SND_M16_FIRE)
+                    game->playSound(TR2_SND_M16_STOP, pos, Sound::PAN);
+                wpnLoopSound = 0;
+            }
+        }
 
         if (levelEndTimer > 0.0f) {
             levelEndTimer -= Core::deltaTime;
