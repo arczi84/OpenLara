@@ -302,8 +302,15 @@ struct Enemy : Character {
             game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), getJoint(joint) * offset);
     }
 
+    // the target's zone in this enemy's zone table: a TR2 climber uses the human zone, Lara's own zone is from another one
+    uint16 targetZone() {
+        if ((level->version & TR::VER_TR2) && target && target->box != TR::NO_BOX)
+            return getZones()[target->box];
+        return target->zone;
+    }
+
     Mood getMoodFixed() {
-        bool inZone = zone == target->zone;
+        bool inZone = zone == targetZone();
 
         if (mood == MOOD_SLEEP || mood == MOOD_STALK)
             return inZone ? MOOD_ATTACK : (wound ? MOOD_ESCAPE : mood);
@@ -315,7 +322,7 @@ struct Enemy : Character {
     }
 
     Mood getMoodRandom() {
-        bool inZone = zone == target->zone;
+        bool inZone = zone == targetZone();
         bool brave  = rand() < (mood != MOOD_ESCAPE ? 0x7800 : 0x0100) && inZone;
             
         if (mood == MOOD_SLEEP || mood == MOOD_STALK) {
@@ -356,7 +363,7 @@ struct Enemy : Character {
 
         int targetBoxOld = targetBox;
 
-        bool inZone = zone == target->zone;
+        bool inZone = zone == targetZone();
 
         if (target->health <= 0.0f || !inZone)
             targetBox = TR::NO_BOX;
@@ -3611,10 +3618,14 @@ struct EnemyTR2 : Human {
     int    carriedCount;
 
     EnemyTR2(IGame *game, int entity) : Human(game, entity, getInfo(game->getLevel()->entities[entity].type).health),
-                                        info(getInfo(game->getLevel()->entities[entity].type)), attackDone(false), carriedCount(0) {
+                                        info(getInfo(game->getLevel()->entities[entity].type)), attackDone(false), carriedCount(0), stickGoal(-1) {
         jointChest = jointHead = -1;
         jointGun   = max(0, info.joint);
         dropHeight = -768;
+        if (isStick()) { // TRX worker_3: LOT_SETUP_CLIMBER, vaults up 2..4 clicks and drops a block
+            stepHeight =  1024;
+            dropHeight = -1024;
+        }
 
         const TR::Model *model = getModel();
         int animEnd = level->animsCount;
@@ -3687,8 +3698,27 @@ struct EnemyTR2 : Human {
         return state;
     }
 
+    // TR2 stick-wielding workers (TRX worker_3.c): three blows, chosen by distance, each landing when the
+    // stick hand touches Lara: PUNCH_0 close (AIM_0), PUNCH_1 lunge (AIM_1), PUNCH_2 swipe from a walk (AIM_2)
+    enum { STICK_PUNCH_2 = 3, STICK_AIM_2 = 4, STICK_AIM_1 = 6, STICK_AIM_0 = 7, STICK_PUNCH_1 = 8, STICK_PUNCH_0 = 9 };
+
+    bool isStick() {
+        return getEntity().type == TR::Entity::ENEMY_GOON_STICK_1 || getEntity().type == TR::Entity::ENEMY_GOON_STICK_2;
+    }
+
     bool isAttacking() {
+        if (isStick())
+            return state == STICK_PUNCH_0 || state == STICK_PUNCH_1 || state == STICK_PUNCH_2;
         return state == info.attack || state == info.attackRun;
+    }
+
+    bool handTouch() { // TRX touch bits 0x600: the stick arm's meshes 9 and 10
+        if (!target || !getModel() || getModel()->mCount <= 10)
+            return false;
+        Box box = target->getBoundingBox();
+        box.min -= vec3(64.0f);
+        box.max += vec3(64.0f);
+        return box.contains(getJoint(9).pos) || box.contains(getJoint(10).pos);
     }
 
     // TR2 swimmers bite when their jaw touches Lara (TRX shark.c / eel.c / barracuda.c touch bits), not at a
@@ -3714,6 +3744,19 @@ struct EnemyTR2 : Human {
     void attack() {
         if (attackDone)
             return;
+        if (isStick()) {
+            vec3 d = target->pos - pos;
+            float dist  = sqrtf(d.x * d.x + d.z * d.z);
+            float reach = state == STICK_PUNCH_0 ? 700.0f : (state == STICK_PUNCH_1 ? 1000.0f : 1300.0f);
+            bool late   = animation.frameIndex >= animation.framesCount * 3 / 5;
+            if (!handTouch() && !(late && dist < reach && targetCanAttack))
+                return;
+            attackDone = true;
+            bite(-1, vec3(0.0f), state == STICK_PUNCH_2 ? 100.0f : info.damage); // TRX: swipe 100, hits 80
+            game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), target->getJoint(rand() % target->getModel()->mCount).pos);
+            game->playSound(TR::SND_HIT, target->pos, Sound::PAN);
+            return;
+        }
         bool touch = info.joint < 0 && jawTouch(); // a swimmer bites as soon as its jaw reaches Lara
         if (!touch && animation.frameIndex < animation.framesCount / 2)
             return;
@@ -3727,8 +3770,51 @@ struct EnemyTR2 : Human {
         }
     }
 
+    enum { STICK_ANIM_AIM_2 = 1, STICK_ANIM_AIM_0 = 10, STICK_ANIM_AIM_1 = 12 };
+    enum { STICK_CLIMB_3 = 12, STICK_FALL_3 = 15, STICK_ANIM_CLIMB_3 = 27, STICK_ANIM_CLIMB_1 = 28, STICK_ANIM_CLIMB_2 = 29, STICK_ANIM_FALL_3 = 30 };
+
+    // TRX Creature_Vault: crossing into a sector a block higher (or lower) plays the climb (or drop) animation
+    // from the edge of the old sector
+    bool stickVault(const vec3 &old, float oldFloor) {
+        int ox = int(old.x) / 1024, oz = int(old.z) / 1024;
+        int cx = int(pos.x) / 1024, cz = int(pos.z) / 1024;
+        if ((ox == cx) == (oz == cz))
+            return false;
+        TR::Level::FloorInfo info;
+        getFloorInfo(getRoomIndex(), pos, info);
+        int clicks = int((oldFloor - info.floor) / 256.0f + (oldFloor > info.floor ? 0.5f : -0.5f));
+        int anim;
+        if      (clicks == 2) anim = STICK_ANIM_CLIMB_1;
+        else if (clicks == 3) anim = STICK_ANIM_CLIMB_2;
+        else if (clicks == 4) anim = STICK_ANIM_CLIMB_3;
+        else if (clicks == -4) anim = STICK_ANIM_FALL_3;
+        else return false;
+
+        const float shift = 260.0f; // TRX M_VAULT_SHIFT
+        if (oz == cz) {
+            if (ox < cx) { pos.x = float(cx * 1024) - shift; angle.y =  PI * 0.5f; }
+            else         { pos.x = float(ox * 1024) + shift; angle.y = -PI * 0.5f; }
+        } else {
+            if (oz < cz) { pos.z = float(cz * 1024) - shift; angle.y = 0.0f; }
+            else         { pos.z = float(oz * 1024) + shift; angle.y = PI; }
+        }
+        pos.y = oldFloor;
+        updateRoom();
+        animation.setAnim(anim);
+        return true;
+    }
+
+    int stickGoal; // the goal state chosen at the last think (the stick goon's aim animations switch to the blow only on their last frame)
+
     virtual int getStateGround() {
         if (!think(false))
+            return (isStick() && stickGoal >= 0 && stickGoal < TR2_ENEMY_STATES && (states[state] & (1 << stickGoal))) ? stickGoal : state;
+        stickGoal = thinkState();
+        return stickGoal;
+    }
+
+    int thinkState() {
+        if (isStick() && state >= STICK_CLIMB_3 && state <= STICK_FALL_3)
             return state;
 
         if (isAttacking()) {
@@ -3741,6 +3827,22 @@ struct EnemyTR2 : Human {
             if (state == info.stop && randf() < TR2_ENEMY_WAIT) return info.walk;
             if (state == info.walk && randf() > TR2_ENEMY_WAIT) return state;
             return stepTo(info.stop);
+        }
+
+        if (mood != MOOD_ESCAPE && isStick() && targetCanAttack) { // TRX worker_3.c ranges (centre to centre, pivot 0)
+            vec3 d = target->pos - pos;
+            float dist = sqrtf(d.x * d.x + d.z * d.z);
+            bool ahead = fabsf(targetAngle) < PI * 0.5f;
+            // the walk / stop loops let the aim start only on their first frames: start it at once, as the
+            // TR2 goon does from the stop and walk states (the aim animations then lead into the blow)
+            if (ahead && (state == info.stop || state == info.walk || state == info.run)) {
+                if (dist < 512.0f)  { animation.setAnim(STICK_ANIM_AIM_0); return STICK_PUNCH_0; }
+                if (dist < 1024.0f && state != info.walk) { animation.setAnim(STICK_ANIM_AIM_1); return STICK_PUNCH_1; }
+                if (dist < 1536.0f && state != info.stop) { animation.setAnim(STICK_ANIM_AIM_2); return STICK_PUNCH_2; }
+            }
+            if (state == STICK_AIM_0) return STICK_PUNCH_0;
+            if (state == STICK_AIM_1) return STICK_PUNCH_1;
+            if (state == STICK_AIM_2) return STICK_PUNCH_2;
         }
 
         if (mood != MOOD_ESCAPE) {
@@ -3790,6 +3892,16 @@ struct EnemyTR2 : Human {
         if (target && mood != MOOD_SLEEP && (isAttacking() || state == info.stop)) {
             float w = HUMAN_TURN_SLOW * Core::deltaTime;
             rotateY(clamp(targetAngle, -w, w));
+        }
+
+        if (isStick() && !(state >= STICK_CLIMB_3 && state <= STICK_FALL_3)) {
+            vec3 old = pos;
+            TR::Level::FloorInfo info;
+            getFloorInfo(getRoomIndex(), old, info);
+            float oldFloor = info.floor;
+            Enemy::updatePosition();
+            stickVault(old, oldFloor);
+            return;
         }
 
         Enemy::updatePosition();

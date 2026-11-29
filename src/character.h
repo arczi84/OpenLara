@@ -112,7 +112,11 @@ struct Character : Controller {
 
     uint16* getZones() {
         TR::Zone &zones = level->zones[level->state.flags.flipped];
-        return (flying || stand == STAND_UNDERWATER || stand == STAND_ONWATER) ? zones.fly : (stepHeight == 256 ? zones.ground1 : zones.ground2);
+        if (flying || stand == STAND_UNDERWATER || stand == STAND_ONWATER)
+            return zones.fly;
+        if (stepHeight >= 1024 && zones.ground4) // TR2 climbers (TRX LOT_SETUP_CLIMBER): the human zone, the 4th ground zone
+            return zones.ground4;
+        return stepHeight == 256 ? zones.ground1 : zones.ground2;
     }
 
     void rotateY(float delta) {
