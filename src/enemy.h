@@ -3742,7 +3742,7 @@ struct EnemyTR2 : Human {
     }
 
     void attack() {
-        if (attackDone)
+        if (attackDone || !target || target->health <= 0.0f)
             return;
         if (isStick()) {
             vec3 d = target->pos - pos;
@@ -3817,7 +3817,12 @@ struct EnemyTR2 : Human {
         if (isStick() && state >= STICK_CLIMB_3 && state <= STICK_FALL_3)
             return state;
 
-        if (isAttacking()) {
+        // TRX Creature_Mood: once Lara is dead the creature is bored, it stops shooting and hitting
+        bool targetDead = target && target->health <= 0.0f;
+        if (targetDead)
+            mood = MOOD_SLEEP;
+
+        if (isAttacking() && !targetDead) {
             attack();
             return state;
         }
