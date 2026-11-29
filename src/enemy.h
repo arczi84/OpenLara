@@ -323,7 +323,7 @@ struct Enemy : Character {
 
     Mood getMoodRandom() {
         bool inZone = zone == targetZone();
-        bool brave  = rand() < (mood != MOOD_ESCAPE ? 0x7800 : 0x0100) && inZone;
+        bool brave  = ((level->version & TR::VER_TR2) ? (rand() & 0x7FFF) : rand()) < (mood != MOOD_ESCAPE ? 0x7800 : 0x0100) && inZone; // TR random is 15 bit (RAND_MAX is larger here)
             
         if (mood == MOOD_SLEEP || mood == MOOD_STALK) {
             if (wound && !brave)
@@ -376,6 +376,7 @@ struct Enemy : Character {
         }
 
         mood = target->health <= 0 ? MOOD_SLEEP : (ai == AI_FIXED ? getMoodFixed() : getMoodRandom());
+        if (level->version & TR::VER_TR2) wound = false; // TR hit_status: only the hit of this moment can make it flee (it never came back to attack)
 
     // set behavior and target
         int box;

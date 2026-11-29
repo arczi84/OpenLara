@@ -2845,7 +2845,22 @@ struct Level : IGame {
             waterCache->setVisible(from, to);
 
         room.flags.visible = true;
-        roomsList[roomsCount++] = RoomDesc(to, viewPort);
+
+        // a room seen through several portal paths is listed once, with the union of its portal rects (as TR's
+        // room bounds): in open areas (The Deck) every path added the room again and it was drawn up to ~20 times
+        int listed = -1;
+        for (int k = 0; k < roomsCount; k++)
+            if (roomsList[k].index == to) { listed = k; break; }
+        if (listed >= 0) {
+            vec4 &r = roomsList[listed].portal;
+            if (viewPort.x >= r.x && viewPort.y >= r.y && viewPort.z <= r.z && viewPort.w <= r.w)
+                return; // nothing new is seen through this path
+            r.x = min(r.x, viewPort.x);
+            r.y = min(r.y, viewPort.y);
+            r.z = max(r.z, viewPort.z);
+            r.w = max(r.w, viewPort.w);
+        } else
+            roomsList[roomsCount++] = RoomDesc(to, viewPort);
 
         vec4 clipPort;
         for (int i = 0; i < room.portalsCount; i++) {
