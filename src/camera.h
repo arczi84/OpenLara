@@ -501,9 +501,27 @@ struct Camera : ICamera {
                     if (lookAt) {
                         target.room = lookAt->getRoomIndex();
                         target.pos  = lookAt->getBoundingBox().center();
+                        if (level->version & TR::VER_TR2) { // TR camera item target: its position, height from the bounds
+                            target.pos.x = lookAt->pos.x;
+                            target.pos.z = lookAt->pos.z;
+                        }
                     } else {
                         target.room = owner->getRoomIndex();
                         target.pos  = getViewPoint(false);
+                    }
+                    // TR2 fixed camera (TRX M_Fixed, use_fixed_los_check): with no line of sight from the target the
+                    // camera moves to where the sight line hits the wall, a quarter block back towards the target
+                    // (40 Fathoms camera 7 sits in the water outside the hull and saw only the hull plate)
+                    if (level->version & TR::VER_TR2) {
+                        TR::Location from = target;
+                        if (!owner->trace(from, to)) {
+                            vec3 d = target.pos - to.pos;
+                            float len = d.length();
+                            if (len > 256.0f) {
+                                to.pos += d * (256.0f / len);
+                                level->getSector(to.room, to.pos);
+                            }
+                        }
                     }
                 } else {
                     vec3 p = getViewPoint();

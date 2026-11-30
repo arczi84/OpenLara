@@ -2203,7 +2203,7 @@ struct Lara : Character {
             }
         }
 
-        if (cameraCmdTarget && camera->mode != Camera::MODE_LOOK && camera->mode != Camera::MODE_COMBAT) {
+        if (cameraCmdTarget && camera->mode != Camera::MODE_LOOK && camera->mode != Camera::MODE_COMBAT && !hasLadders()) {
             camera->viewTarget = (Controller*)level->entities[cameraCmdTarget->args].controller;
         }
 
@@ -2224,6 +2224,12 @@ struct Lara : Character {
             if (viewTarget && camera->viewTarget != camera->viewTargetLast) {
                 camera->viewTarget = NULL;
             }
+        }
+
+        // TR2 (TRX Camera_RefreshFromTrigger): the camera command first, then the target, whatever their order in
+        // the list; before, the switch to a new camera dropped the target (40 Fathoms: camera 7 never looked at door 17)
+        if (hasLadders() && cameraCmdTarget && camera->mode != Camera::MODE_LOOK && camera->mode != Camera::MODE_COMBAT) {
+            camera->viewTarget = (Controller*)level->entities[cameraCmdTarget->args].controller;
         }
     }
 
@@ -2432,6 +2438,15 @@ struct Lara : Character {
                             camera->speed  = cam.speed * 8;
 
                             level->cameras[camera->viewIndex].flags.once |= cam.once;
+
+                            // a look-at command listed before the camera switch (TR2 40 Fathoms: lever by the fire
+                            // -> "look at door 17, camera 7") was dropped, so the camera stared at the hull instead
+                            for (int k = 0; k < info.trigCmdCount; k++) {
+                                const TR::FloorData::TriggerCommand &c = info.trigCmd[k];
+                                if (c.action == TR::Action::CAMERA_SWITCH) { k++; continue; } // skip its info word
+                                if (c.action == TR::Action::CAMERA_TARGET && &c < &cmd)
+                                    camera->viewTarget = (Controller*)level->entities[c.args].controller;
+                            }
                         }
                     }
                     break;
@@ -4948,7 +4963,20 @@ struct Lara : Character {
 
         if (dozy) stand = STAND_GROUND;
         updateRoom();
-        if (stand == STAND_UNDERWATER && !(waterLevel == 0.0f && waterDepth == 0.0f) && pos.y <= waterLevel) {
+        bool noAir = false;
+        if (stand == STAND_UNDERWATER && (level->version & TR::VER_TR2) && pos.y <= waterLevel && !(waterLevel == 0.0f && waterDepth == 0.0f)) {
+            // TR2 (TRX Room_GetWaterHeightEx require_air_above): Lara surfaces only where there is air above the water;
+            // under a solid ceiling or a closed trapdoor at the surface she stays under water (Living Quarters: she
+            // came up below the closed hatch and climbed out through it)
+            TR::Level::FloorInfo info;
+            getFloorInfo(getRoomIndex(), pos, info);
+            if (info.ceiling >= waterLevel - 1.0f) {
+                noAir = true;
+                pos.y = max(waterLevel, info.ceiling) + LARA_HEIGHT_WATER * 0.5f; // as the swim collision keeps her below a ceiling
+                updateRoom();
+            }
+        }
+        if (!noAir && stand == STAND_UNDERWATER && !(waterLevel == 0.0f && waterDepth == 0.0f) && pos.y <= waterLevel) {
             if (waterLevel - pos.y < 256.0f) {
                 pos.y = waterLevel;
                 updateRoom();
