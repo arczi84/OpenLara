@@ -6914,10 +6914,13 @@ namespace TR {
                 case VER_TR3_PC : {
                     ASSERT(tiles16);
 
+                    // TR2/TR3 PC: the alpha bit only cuts holes in transparent textures (attribute 1); an opaque
+                    // texture is drawn whole whatever its bit says (Tibet's climbable ice walls came out black)
+                    uint16 opaque = (t->attribute == 0) ? 0x8000 : 0;
                     AtlasColor *ptr = &dst->color[uv.y * 256];
                     for (int y = uv.y; y < uv.w; y++) {
                         for (int x = uv.x; x < uv.z; x++) {
-                            ptr[x] = tiles16[t->tile].color[y * 256 + x];
+                            ptr[x] = Color16(tiles16[t->tile].color[y * 256 + x].value | opaque);
                         }
                         ptr += 256;
                     }

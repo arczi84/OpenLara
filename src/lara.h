@@ -35,6 +35,10 @@
 #define TR2_SND_UZI_FIRE    43
 #define TR2_SND_M16_FIRE    78
 #define TR2_SND_M16_STOP    104
+#define TR2_SND_SKIDOO_IDLE   153
+#define TR2_SND_SKIDOO_MOVING 155
+#define TR2_SND_BOAT_IDLE     195
+#define TR2_SND_BOAT_MOVING   197
 #define LADDER_STEP         256.0f
 #define LADDER_FRAME_MID    29
 #define ZIPLINE_GRAB_POS    371.0f // TR2 AlignLaraPosition offset from the handle origin
@@ -57,6 +61,7 @@
 #define VEHICLE_BRAKE       3.0f
 #define VEHICLE_SPEED_BOAT  85.0f
 #define VEHICLE_SPEED_SNOW  100.0f
+#define VEHICLE_SPEED_SNOW_FAST 150.0f
 #define VEHICLE_SPEED_BACK  -20.0f
 #define VEHICLE_TURN        (DEG2RAD * 90.0f)
 // TR2 boat (units per frame at 30 fps)
@@ -392,6 +397,9 @@ struct Lara : Character {
     int         detonatorFrame;
     float       flareTimer;
     int         wpnLoopSound; // looped TR2 fire sound playing (uzi, M16), stopped when the shots end
+    int         vehicleGetOffWant; // get-off asked for, waiting for the snowmobile to stop (-1 left, 1 right)
+    int         vehicleGetOff;    // TR2 snowmobile get-off animation state playing (7 left, 9 right; 0: none)
+    int         vehicleLoopSound; // TR2 engine sound of the boat / snowmobile Lara rides (0: none)
     float       wpnLoopTime;
     int         flareRoom;
     Controller *vehicle;
@@ -584,6 +592,9 @@ struct Lara : Character {
         airlockFire = NULL;
         flareTimer  = 0.0f;
         wpnLoopSound = 0;
+        vehicleLoopSound = 0;
+        vehicleGetOff    = 0;
+        vehicleGetOffWant = 0;
         wpnLoopTime  = 0.0f;
         levelEndTimer = 0.0f;
         flareRoom   = -1;
@@ -1447,12 +1458,21 @@ struct Lara : Character {
         if (!emptyHands()) {
             // right arm
             Arm *arm = &arms[0];
+            // TR2 draws the rifle arms as plain children of the torso (DrawLara: the gun frame's arm bones); the
+            // pistols' arms (and TR1's) hang from Lara's root instead
+            bool armsOnTorso = hasLadders() && wpnRifle();
+            if (armsOnTorso)
+                animation.overrides[JOINT_ARM_R1] = arm->animation.getJointRot(JOINT_ARM_R1);
+            else
             animation.overrides[JOINT_ARM_R1] = animation.overrides[JOINT_CHEST].inverse() * animation.overrides[JOINT_HIPS].inverse() * arm->animation.getJointRot(JOINT_ARM_R1);
             animation.overrides[JOINT_ARM_R2] = arm->animation.getJointRot(JOINT_ARM_R2);
             animation.overrides[JOINT_ARM_R3] = arm->animation.getJointRot(JOINT_ARM_R3);
             // left arm
             if (!wpnRifle()) arm = &arms[1];
 
+            if (armsOnTorso)
+                animation.overrides[JOINT_ARM_L1] = arm->animation.getJointRot(JOINT_ARM_L1);
+            else
             animation.overrides[JOINT_ARM_L1] = animation.overrides[JOINT_CHEST].inverse() * animation.overrides[JOINT_HIPS].inverse() * arm->animation.getJointRot(JOINT_ARM_L1);
             animation.overrides[JOINT_ARM_L2] = arm->animation.getJointRot(JOINT_ARM_L2);
             animation.overrides[JOINT_ARM_L3] = arm->animation.getJointRot(JOINT_ARM_L3);
@@ -1481,6 +1501,10 @@ struct Lara : Character {
         updateTargets();
 
         Controller *lookTarget = canLookAt() ? target : NULL;
+        // TR2 rifles (shotgun, M16, grenade launcher, harpoon) aim with the torso (aimShotgun) and the head
+        // looks straight ahead (TRX Gun_Rifle_Control: torso_rot = the aim, head_rot = 0)
+        if (lookTarget && hasLadders() && wpnRifle() && wpnReady() && !emptyHands())
+            lookTarget = NULL;
         if (canLookAt() && (camera->mode == Camera::MODE_LOOK || (lookTarget == NULL && (camera->viewAngle.x != 0.0f || camera->viewAngle.y != 0.0f)))) {
             vec3 p = pos + vec3(camera->targetAngle.x, camera->targetAngle.y) * 8192.0f;
             Character::lookAtPos(&p);
@@ -1506,7 +1530,46 @@ struct Lara : Character {
         }
     }
 
+    // TR2 rifles (TRX Gun_Rifle_Control, Lara_Draw): the arms keep the gun animation's pose on the torso and
+    // the torso turns by the aim angles taken from Lara's facing; the M16 also takes the torso's rotation from
+    // its gun animation (Lara_IsMachineGunActive). Before, only the arms turned and the shouldered M16 pointed
+    // past the enemy
+    void aimRifleTorso() {
+        float speed = 8.0f * Core::deltaTime;
+        Arm &arm = arms[0];
+
+        quat aimRot(0, 0, 0, 1);
+        bool hasAim = false;
+        if (arm.target) {
+            vec3 d = arm.target->getBoundingBox().center() - getJoint(JOINT_CHEST).pos;
+            float ay = clampAngle(atan2f(d.x, d.z) - angle.y);
+            float ax = atan2f(d.y, sqrtf(d.x * d.x + d.z * d.z));
+            if (fabsf(ay) <= 60.0f * DEG2RAD && fabsf(ax) <= 55.0f * DEG2RAD) { // TR2 rifle lock angles
+                aimRot = quat(vec3(0, 1, 0), ay) * quat(vec3(1, 0, 0), -ax);
+                hasAim = true;
+            }
+        }
+        if (!hasAim)
+            arm.target = NULL;
+        arm.rotAbs = rotYXZ(angle) * aimRot;
+
+        if (wpnCurrent == TR::Entity::M16 && health > 0.0f) {
+            int st = arm.animation.state;
+            if (st == 0 || st == 2 || st == 4)
+                animation.overrides[JOINT_CHEST] = arm.animation.getJointRot(JOINT_CHEST);
+        }
+
+        arm.rot = arm.rot.slerp(aimRot, speed);
+        animation.overrides[JOINT_CHEST] = animation.overrides[JOINT_CHEST] * arm.rot;
+        jointsFrame = -1;
+    }
+
     void aimShotgun() {
+        if (hasLadders()) { // TR2
+            aimRifleTorso();
+            return;
+        }
+
         float speed = 8.0f * Core::deltaTime;
 
         int joints[2] = { JOINT_ARM_R1, JOINT_ARM_L1 };
@@ -1843,7 +1906,7 @@ struct Lara : Character {
                 animation.setAnim(ANIM_DEATH_BOULDER);
 
                 vec3 v(0.0f);
-                if (enemy && enemy->getEntity().type == TR::Entity::TRAP_BOULDER) {
+                if (enemy && (enemy->getEntity().type == TR::Entity::TRAP_BOULDER || enemy->getEntity().type == TR::Entity::ROLLING_DRUMS)) {
                     angle = enemy->angle;
                     TR::Level::FloorInfo info;
                     getFloorInfo(getRoomIndex(), pos, info);
@@ -2521,7 +2584,9 @@ struct Lara : Character {
                 case TR::Action::SECRET :
                     if (!(saveStats.secrets & (1 << cmd.args))) {
                         saveStats.secrets |= 1 << cmd.args;
-                        if (!game->playSound(TR::SND_SECRET, pos))
+                        if (level->version & TR::VER_TR2)
+                            game->playTrack(47, true); // TR2 (TRX MX_SECRET): CD track 47, the secret chime; sample 173 is another sound there
+                        else if (!game->playSound(TR::SND_SECRET, pos))
                             game->playTrack(TR::TRACK_TR1_SECRET, true);
                     }
                     break;
@@ -2702,9 +2767,15 @@ struct Lara : Character {
         if (velocity.y > (131.0f + EPSILON) && state != STATE_SWAN_DIVE && state != STATE_FAST_DIVE)
             return STATE_FALL;
 
-        if (state == STATE_REACH && getDir().dot(vec3(velocity.x, 0.0f, velocity.z)) < 0)
-            velocity.x = velocity.z = 0.0f;
+        if (state == STATE_REACH && getDir().dot(vec3(velocity.x, 0.0f, velocity.z)) < 0) {
+            if (hasLadders()) { // TR: the reach moves along Lara's facing with the same speed, so a hop back off an
+                velocity.x = -velocity.x; // edge turns into a drift back to it and she grabs it (TRX M_Reach move_angle)
+                velocity.z = -velocity.z;
+            } else
+                velocity.x = velocity.z = 0.0f;
+        }
 
+        bool fallBackGrab = false;
         if ((state == STATE_REACH || state == STATE_UP_JUMP) && (input & ACTION) && emptyHands()) {
             if (state == STATE_REACH && velocity.y < 0.0f)
                 return state;
@@ -2732,7 +2803,7 @@ struct Lara : Character {
                 pos.y = float(floor + LARA_HANG_OFFSET);
                 stand = STAND_HANG;
 
-                if (state == STATE_REACH) {
+                if (state == STATE_REACH || fallBackGrab) {
                     velocity = vec3(0.0f);
                     TR::Level::FloorInfo info;
                     getFloorInfo(getRoomIndex(), pos + getDir() * 256.0f, info);
@@ -2761,7 +2832,8 @@ struct Lara : Character {
             if (state != STATE_FALL && state != STATE_FALL_BACK && state != STATE_SWAN_DIVE && state != STATE_FAST_DIVE && state != STATE_REACH && state != STATE_UP_JUMP && state != STATE_BACK_JUMP && state != STATE_LEFT_JUMP && state != STATE_RIGHT_JUMP) {
                 // TR2 (TRX land.c): sliding backwards off the end of a slope she falls backwards, and Action
                 // then grabs the edge in front of her (Diving Area: the slope that ends above the hall)
-                if (hasLadders() && state == STATE_SLIDE_BACK)
+                // also a hop back off an edge (TRX M_FastBack): with Action held she grabs the edge she hopped off
+                if (hasLadders() && (state == STATE_SLIDE_BACK || state == STATE_FAST_BACK))
                     return animation.setAnim(ANIM_FALL_BACK);
                 return animation.setAnim(ANIM_FALL_FORTH);
             }// (state == STATE_FAST_BACK || state == STATE_SLIDE_BACK || state == STATE_ROLL_2) ? ANIM_FALL_BACK :  ANIM_FALL_FORTH);
@@ -3070,6 +3142,14 @@ struct Lara : Character {
         }
         TR::Level::FloorInfo info;
         getFloorInfo(room, t, info);
+        if (!water && info.floor - info.ceiling < 256.0f) {
+            // TRX Skidoo_Dynamics: a point up to a step (256) under the ground still counts, the snowmobile
+            // pops up onto it (a ski jump that lands a little low reaches the far edge instead of hitting it)
+            t.y = p.y - 64.0f - 256.0f;
+            room = getRoomIndex();
+            level->getSector(room, t);
+            getFloorInfo(room, t, info);
+        }
         height = info.floor;
         return info.floor - info.ceiling >= 256.0f;
     }
@@ -3166,6 +3246,46 @@ struct Lara : Character {
             return true;
         }
         return false;
+    }
+
+    #define SKIDOO_STATE_GET_ON    1
+    #define SKIDOO_STATE_GET_OFF_L 7
+    #define SKIDOO_STATE_GET_OFF_R 9
+    #define SKIDOO_GET_OFF_DIST    330.0f
+
+    // TRX Skidoo_CheckGetOffOK: flat ground beside the snowmobile, no more than half a block up or down
+    bool vehicleGetOffOK(bool left) {
+        vec3  dir   = getDir();
+        vec3  right = vec3(dir.z, 0.0f, -dir.x);
+        vec3  p     = pos + right * (left ? -SKIDOO_GET_OFF_DIST : SKIDOO_GET_OFF_DIST);
+        float h;
+        if (!vehicleSurface(p, false, h))
+            return false;
+        return fabsf(h - pos.y) <= 512.0f;
+    }
+
+    // last key frame of the get-off animation: past it the pose is blended into the next animation
+    // (Lara sitting on the snowmobile again), which must never be shown
+    int vehicleGetOffLastKey() {
+        int rate = max(int(((TR::Animation*)animation)->frameRate), 1);
+        return (animation.framesCount - 1) / rate * rate;
+    }
+
+    void vehicleGetOffEnd() {
+        bool left = vehicleGetOff == SKIDOO_STATE_GET_OFF_L;
+        vehicleGetOff = 0;
+        angle.y = clampAngle(angle.y + (left ? 90.0f : -90.0f) * DEG2RAD);
+        angle.x = angle.z = 0.0f;
+        pos -= vec3(sinf(angle.y), 0.0f, cosf(angle.y)) * SKIDOO_GET_OFF_DIST;
+        float h;
+        if (vehicleSurface(pos, false, h))
+            pos.y = h;
+        vehicle->angle.x = vehicle->angle.z = 0.0f;
+        vehicle  = NULL;
+        velocity = vec3(0.0f);
+        stand    = STAND_GROUND;
+        animation.setAnim(ANIM_STAND);
+        updateRoom();
     }
 
     void vehicleDismount() {
@@ -3348,17 +3468,117 @@ struct Lara : Character {
         updateLights();
     }
 
+    // TR2 (TRX M_CheckBaddieCollision): an enemy the snowmobile touches is killed
+    void vehicleRunOver() {
+        Controller *c = Controller::first;
+        do {
+            if (c == this || c == vehicle || !c->getEntity().isEnemy())
+                continue;
+            Character *enemy = (Character*)c;
+            if (!enemy->isActiveTarget())
+                continue;
+            vec3 d = enemy->pos - pos;
+            if (fabsf(d.y) > 2048.0f || d.x * d.x + d.z * d.z > 2048.0f * 2048.0f)
+                continue;
+            vec3 lp = (pos - enemy->pos).rotateY(enemy->angle.y);
+            Box box = enemy->getBoundingBoxLocal();
+            box.expand(vec3(500.0f, 0.0f, 500.0f));
+            if (lp.x < box.min.x || lp.x > box.max.x || lp.z < box.min.z || lp.z > box.max.z)
+                continue;
+            vec3 v = getDir() * vehicleSpeed;
+            for (int i = 0; i < 3; i++)
+                enemy->addBlood(enemy->pos + vec3((randf() * 2.0f - 1.0f) * 128.0f, -256.0f - randf() * 256.0f, (randf() * 2.0f - 1.0f) * 128.0f), v);
+            enemy->hit(enemy->health + 1.0f, this);
+        } while ((c = c->next));
+    }
+
+    // TR2 engine sounds, played every frame while she rides (TRX skidoo_common.c / boat.c): idle when standing,
+    // moving with a pitch that rises with the speed; the loop stops when she gets off
+    void updateVehicleSound() {
+        int id = 0;
+        float pitch = 1.0f;
+        if (vehicle && health > 0.0f) {
+            bool boat = vehicle->getEntity().type == TR::Entity::VEHICLE_BOAT;
+            float maxV = boat ? VEHICLE_SPEED_BOAT : VEHICLE_SPEED_SNOW;
+            float v = fabsf(vehicleSpeed);
+            if (boat)
+                id = v > 20.0f ? TR2_SND_BOAT_MOVING : TR2_SND_BOAT_IDLE;
+            else
+                id = (v > 0.0f || (input & (FORTH | BACK))) ? TR2_SND_SKIDOO_MOVING : TR2_SND_SKIDOO_IDLE;
+            if (id == TR2_SND_SKIDOO_MOVING || id == TR2_SND_BOAT_MOVING)
+                pitch = clamp(1.0f - (maxV - min(v, maxV)) * 100.0f / 65536.0f, 0.5f, 1.5f);
+        }
+        if (vehicleLoopSound && vehicleLoopSound != id)
+            Sound::stop(vehicleLoopSound);
+        vehicleLoopSound = id;
+        if (id) {
+            Sound::Sample *ch = game->playSound(id, vehicle->pos, Sound::PAN | Sound::LOOP | Sound::UNIQUE);
+            if (ch) ch->pitch = pitch;
+        }
+    }
+
     void updateVehicle() {
         lastInput = input;
         input = getInput();
 
-        if (health <= 0.0f || ((input & JUMP) && !(lastInput & JUMP))) {
+        bool  boat  = vehicle->getEntity().type == TR::Entity::VEHICLE_BOAT;
+
+        if (!boat && health > 0.0f) {
+            // TR2 snowmobile (TRX Skidoo_Animation / Skidoo_CheckGetOff): Jump + Left/Right when stopped plays
+            // the get-off animation, then Lara stands beside it
+            if (animation.state == SKIDOO_STATE_GET_ON) { // TRX: no control while getting on
+                updateAnimation(false);
+                return;
+            }
+            if (vehicleGetOff) {
+                vehicleSpeed = 0.0f;
+                if (animation.state != vehicleGetOff && !animation.setState(vehicleGetOff))
+                    vehicleGetOff = 0; // no such animation: plain dismount below
+                else {
+                    int st = animation.state, ai = animation.index, fi = animation.frameIndex;
+                    updateAnimation(false);
+                    // the animation ended: it moved on, or (looping on its last pose) started over
+                    // TRX Item_TestFrameEqual(-1): done on its last frame, before it blends into the next
+                    // animation (sitting on the snowmobile again)
+                    if (st == vehicleGetOff && (animation.state != st || animation.index != ai || animation.frameIndex < fi || animation.isEnded || animation.frameIndex >= vehicleGetOffLastKey()))
+                        vehicleGetOffEnd();
+                    return;
+                }
+            } else {
+                // a get-off asked for (Jump, with Left/Right for the side) is kept until the snowmobile
+                // has stopped: it brakes meanwhile, so a short press while it still creeps works too
+                if ((input & JUMP) && !(lastInput & JUMP))
+                    vehicleGetOffWant = (input & LEFT) ? -1 : 1;
+                else if ((input & JUMP) && (input & (LEFT | RIGHT)))
+                    vehicleGetOffWant = (input & LEFT) ? -1 : 1;
+                if (input & (FORTH | BACK))
+                    vehicleGetOffWant = 0;
+                if (vehicleGetOffWant) {
+                    if (fabsf(vehicleSpeed) > 5.0f) {
+                        vehicleSpeed -= sign(vehicleSpeed) * min(fabsf(vehicleSpeed), 10.0f * Core::deltaTime * 30.0f);
+                    } else {
+                        bool left = vehicleGetOffWant < 0;
+                        vehicleGetOffWant = 0;
+                        // the side asked for, else the other one (a plain Jump), as long as there is ground
+                        if (!vehicleGetOffOK(left) && !(input & (LEFT | RIGHT)) && vehicleGetOffOK(!left))
+                            left = !left;
+                        if (vehicleGetOffOK(left)) {
+                            vehicleGetOff = left ? SKIDOO_STATE_GET_OFF_L : SKIDOO_STATE_GET_OFF_R;
+                            vehicleSpeed  = 0.0f;
+                            updateAnimation(false);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (health <= 0.0f || (boat && (input & JUMP) && !(lastInput & JUMP))) {
             vehicleDismount();
             if (!vehicle)
                 return;
         }
 
-        bool  boat  = vehicle->getEntity().type == TR::Entity::VEHICLE_BOAT;
         float maxV  = boat ? VEHICLE_SPEED_BOAT : VEHICLE_SPEED_SNOW;
         float frame = Core::deltaTime * 30.0f;
         float friction = VEHICLE_FRICTION * frame;
@@ -3368,12 +3588,27 @@ struct Lara : Character {
             return;
         }
 
-        if (input & FORTH)
-            vehicleSpeed = min(vehicleSpeed + VEHICLE_ACCEL * frame, maxV);
-        else if (input & BACK)
-            vehicleSpeed = max(vehicleSpeed - VEHICLE_BRAKE * frame, VEHICLE_SPEED_BACK);
+        // TR2 throttle (TRX Skidoo_UserControl): Up drives, Up+Action = turbo, Up+Walk = slow, Back brakes then reverses
+        if (input & BACK) {
+            if (vehicleSpeed > 0.0f)
+                vehicleSpeed -= 5.0f * frame;
+            else
+                vehicleSpeed = max(vehicleSpeed - 5.0f * frame, -30.0f);
+        } else if (input & FORTH) {
+            if (input & ACTION)
+                maxV = VEHICLE_SPEED_SNOW_FAST;
+            else if (input & WALK)
+                maxV = 50.0f;
+            if (vehicleSpeed < maxV)
+                vehicleSpeed = min(vehicleSpeed + (10.0f * max(vehicleSpeed, 0.0f) / (2.0f * maxV) + 5.0f) * frame, maxV);
+            else if (vehicleSpeed > maxV + 2.0f)
+                vehicleSpeed = max(vehicleSpeed - 2.0f * frame, maxV);
+        } else if (vehicleSpeed >= 0.0f && vehicleSpeed < 15.0f && (input & (LEFT | RIGHT)) && !(input & JUMP) && !vehicleGetOffWant)
+            vehicleSpeed = 15.0f;
+        else if (vehicleSpeed > 2.0f)
+            vehicleSpeed -= 2.0f * frame;
         else
-            decrease(-vehicleSpeed, vehicleSpeed, friction);
+            vehicleSpeed = 0.0f;
 
         if (vehicleSpeed != 0.0f || (input & FORTH)) { // also turns away from a wall that stopped it
             float w = VEHICLE_TURN * Core::deltaTime * clamp(fabsf(vehicleSpeed) / 20.0f, 0.4f, 1.0f);
@@ -3384,8 +3619,15 @@ struct Lara : Character {
         vec3  dir = getDir();
         vec3  p   = pos + dir * vehicleSpeed * frame;
         float h;
-        float heightFront;
-        bool  blocked = !vehicleSurface(p + dir * VEHICLE_RADIUS * sign(vehicleSpeed), boat, heightFront, boat) || heightFront < pos.y - 300.0f;
+        float heightFront, heightFrontOld;
+        // TR2 (TRX Skidoo_Move): only a rise of more than a step against where the front was stops it,
+        // so it drives up the ski jump ramps (a fixed 300 above the body stopped it at their foot)
+        if (!vehicleSurface(pos + dir * VEHICLE_RADIUS * sign(vehicleSpeed), boat, heightFrontOld, boat))
+            heightFrontOld = pos.y;
+        heightFrontOld = min(heightFrontOld, pos.y);
+        bool  blocked = !vehicleSurface(p + dir * VEHICLE_RADIUS * sign(vehicleSpeed), boat, heightFront, boat) || heightFront < heightFrontOld - 384.0f;
+        if (!blocked && vehicleSurface(p, boat, h, boat) && h < pos.y - 384.0f)
+            blocked = true;
         if (blocked || !vehicleSurface(p, boat, h, boat)) {
             vehicleSpeed *= -0.25f;
             p = pos;
@@ -3394,17 +3636,26 @@ struct Lara : Character {
         if (boat)
             h -= BOAT_LIFT;
 
-        if (h > p.y + 8.0f) {
-            vehicleFall += GRAVITY * Core::deltaTime * 30.0f;
-            p.y = min(h, p.y + vehicleFall * frame);
+        // TRX M_DoDynamics: climbing a slope builds an upward speed ("kick", up to 80),
+        // which carries the snowmobile off the top of a ski jump
+        if (h > p.y) {
+            p.y += vehicleFall * frame;
+            if (p.y > h - 50.0f * frame) {
+                p.y = h;
+                vehicleFall = 0.0f;
+            } else
+                vehicleFall += GRAVITY * frame;
         } else {
-            vehicleFall = 0.0f;
-            p.y = (boat && h < p.y - 32.0f) ? p.y - BOAT_FLOAT_SPEED * frame : h; // rising water lifts it gradually
+            float kick = max(4.0f * (h - p.y) / max(frame, 0.01f), -80.0f);
+            p.y = h;
+            vehicleFall += (kick - vehicleFall) * (1.0f - powf(7.0f / 8.0f, frame));
         }
 
         pos = p;
         updateRoom();
         updateAnimation(false);
+
+        vehicleRunOver();
 
         vehicle->pos     = pos;
         vehicle->angle   = angle;
@@ -3498,9 +3749,13 @@ struct Lara : Character {
             return false;
         if (ladderWall(p.y, d))
             return true;
-        // TR2 M_SideLadder tests the room shape, not the climb flags: beside the wall there may be an opening
-        // with a floor just below Lara's feet (Diving Area, the passage at the top of the long ladder); she climbs
-        // into it and drops onto that floor when she lets go
+        // TR2 M_SideLadder tests the room shape, not the climb flags, but only while Lara's own sector has the
+        // flag (TRX climb_status): beside the wall there may be an opening with a floor just below Lara's feet
+        // (Diving Area, the passage at the top of the long ladder); she climbs over its edge and drops onto that
+        // floor when she lets go. Once she is over it she stops: she went on climbing into the passage and
+        // hung there in the air (Tibetan Foothills, beside the ice wall)
+        if (!(ladderMask(pos) & (1 << angleQuadrant(angle.y, 0.25f))))
+            return false;
         return info.floor - pos.y <= 512.0f;
     }
 
@@ -4402,6 +4657,7 @@ struct Lara : Character {
                 vehicleStartMount();
             if (vehicleRestore)
                 vehicleRemount();
+            updateVehicleSound();
             if (vehicle)
                 updateVehicle();
             else if (zipline)

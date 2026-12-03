@@ -1369,6 +1369,7 @@ struct Level : IGame {
             case TR::Entity::TRAP_SWING_BLADE      : return new TrapSwingBlade(this, index);
             case TR::Entity::TRAP_SPIKES           : return new TrapSpikes(this, index);
             case TR::Entity::TRAP_BOULDER          : 
+            case TR::Entity::ROLLING_DRUMS         : // TR2 O_ROLLING_BALL_3 (TRX rolling_ball.c): the barrels are boulders and crush Lara
             case TR::Entity::TRAP_BOULDERS         : return new TrapBoulder(this, index);
             case TR::Entity::DART                  : return new Dart(this, index);
             case TR::Entity::TRAP_DART_EMITTER     : return new TrapDartEmitter(this, index);
@@ -1401,7 +1402,6 @@ struct Level : IGame {
             case TR::Entity::TRAP_SPIKES_WALL      :
             case TR::Entity::TRAP_SPIKES_CEILING   :
             case TR::Entity::TRAP_ICICLES          :
-            case TR::Entity::ROLLING_DRUMS         :
             case TR::Entity::TRAP_SWING_BAG        :
             case TR::Entity::TRAP_SWING_BOX        :
             case TR::Entity::HOOK                  :

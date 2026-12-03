@@ -481,6 +481,13 @@ struct TrapBoulder : Controller {
                 velocity = getDir() * animation.getSpeed();
             }
         }
+        // TR2 balls (Tibet snowballs, TRX rolling_ball.c): the speed follows the animation every frame (Item_Animate);
+        // it starts from 0, so taking it once at the start left the ball spinning on the spot
+        if ((level->version & TR::VER_TR2) && state == STATE_ROLL) {
+            float vy = velocity.y;
+            velocity = getDir() * animation.getSpeed();
+            velocity.y = vy;
+        }
 
         if (pos.y >= p.y - 256.0f) {
             velocity.y = 0.0f;
@@ -488,13 +495,19 @@ struct TrapBoulder : Controller {
         }
 
         int16 roomIdx = this->roomIndex;
-        vec3 v = pos + getDir() * 512.0f;
+        bool tr2 = (level->version & TR::VER_TR2) != 0;
+        vec3 v = pos + getDir() * (tr2 ? 384.0f : 512.0f); // TRX M_TestStop: TR2 looks 1.5 clicks ahead
         sector = level->getSector(roomIdx, v);
         if (pos.y > level->getFloor(sector, v)) {
             flags.unused = true;
 
-            pos.x = int(pos.x / 1024.0f) * 1024.0f + 512.0f;
-            pos.z = int(pos.z / 1024.0f) * 1024.0f + 512.0f;
+            if (tr2) { // TRX M_Stop: back to where it was, on the floor
+                pos.x = p.x;
+                pos.z = p.z;
+            } else {
+                pos.x = int(pos.x / 1024.0f) * 1024.0f + 512.0f;
+                pos.z = int(pos.z / 1024.0f) * 1024.0f + 512.0f;
+            }
             sector = level->getSector(roomIndex, pos);
             pos.y = level->getFloor(sector, pos);
         }
@@ -1737,6 +1750,10 @@ struct BreakableWindow : Controller {
 
     virtual void update() {
         if (smashed) return;
+        if (getEntity().type == TR::Entity::WINDOW_2) { // TRX smashable.c M_Control2: brittle ice crumbles once its trigger fires
+            smash();
+            return;
+        }
         Character *lara = (Character*)game->getLara(pos);
         if (!lara || !checkRange(lara, 1536.0f)) return;
         vec3 v = lara->velocity;

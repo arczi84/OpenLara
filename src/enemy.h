@@ -3375,8 +3375,12 @@ struct Tiger : Enemy {
         return state;
     }
 
+    int deathState() { // TR2 tiger / snow leopard (TRX tiger.c): death is state 9; restarting the death animation every
+        return (level->version & TR::VER_TR2) ? 9 : STATE_DEATH; // frame made it tremble on its feet and repeat its death cry
+    }
+
     virtual int getStateDeath() {
-        if (state == STATE_DEATH)
+        if (state == deathState())
             return state;
         return animation.setAnim(ANIM_DEATH);
     }
@@ -3384,7 +3388,7 @@ struct Tiger : Enemy {
     virtual void updatePosition() {
         turn(state == STATE_RUN || state == STATE_WALK || state == STATE_ROAR, state == STATE_RUN ? TIGER_TURN_FAST : TIGER_TURN_SLOW);
 
-        if (state == STATE_DEATH) {
+        if (state == deathState()) {
             animation.overrideMask = 0;
             return;
         }
@@ -3572,8 +3576,8 @@ struct EnemyTR2 : Human {
         static const Info DIVER        = {  20, 50,  0,      2, 1, 1,  7, -1,  16, 9,   11 };
         static const Info MORAY_1      = {  5,  50,  900,    2, 2, 2,  1, -1,  3,  3,   -1 };
         static const Info MORAY_2      = {  5,  500,  900,    2, 2, 2,  1, -1,  2,  3,   -1 };
-        static const Info CROW         = {  15, 20,  350,    7, 1, 1,  3, -1,  1,  4,   -1 };
-        static const Info EAGLE        = {  20, 20,  350,    2, 1, 1,  3, -1,  8,  4,   -1 };
+        static const Info CROW         = {  15, 20,  350,    7, 1, 3,  6, -1,  1,  4,   -1 }; // TRX bird.c: fly 1, glide 3, attack 6
+        static const Info EAGLE        = {  20, 20,  350,    2, 1, 3,  6, -1,  8,  4,   -1 };
         static const Info DRAGON       = {  300, 150, 1500,  6, 1, 1,  7, -1,  21, 11,  -1 };
         static const Info SNOW_RIDER   = {  100, 30, 0,      1, 2, 2,  3, -1,  10, 7,   11 };
 
@@ -3841,10 +3845,10 @@ struct EnemyTR2 : Human {
             bool ahead = fabsf(targetAngle) < PI * 0.5f;
             // the walk / stop loops let the aim start only on their first frames: start it at once, as the
             // TR2 goon does from the stop and walk states (the aim animations then lead into the blow)
-            if (ahead && (state == info.stop || state == info.walk || state == info.run)) {
-                if (dist < 512.0f)  { animation.setAnim(STICK_ANIM_AIM_0); return STICK_PUNCH_0; }
-                if (dist < 1024.0f && state != info.walk) { animation.setAnim(STICK_ANIM_AIM_1); return STICK_PUNCH_1; }
-                if (dist < 1536.0f && state != info.stop) { animation.setAnim(STICK_ANIM_AIM_2); return STICK_PUNCH_2; }
+            if (ahead && (state == info.stop || state == info.walk || state == info.run)) { // TRX worker_3: goals, the animations switch on their own frames
+                if (dist < 512.0f)  return stepTo(STICK_PUNCH_0);
+                if (dist < 1024.0f && state != info.walk) return stepTo(STICK_PUNCH_1);
+                if (dist < 1536.0f && state == info.walk) return stepTo(STICK_PUNCH_2);
             }
             if (state == STICK_AIM_0) return STICK_PUNCH_0;
             if (state == STICK_AIM_1) return STICK_PUNCH_1;
@@ -3993,15 +3997,42 @@ struct EnemyTR2Bird : EnemyTR2 {
         if (state == info.stop)
             return mood == MOOD_SLEEP ? state : info.walk;
 
-        if (isAttacking()) {
-            attack();
-            return attackDone ? 6 : state;
+        if (isAttacking()) { // TRX: the attack anim runs out into the fly anim by itself
+            birdAttack();
+            return state;
         }
         attackDone = false;
 
-        if (targetDist < info.reach && targetCanAttack)
-            return info.attack;
+        if (state == info.walk) // TRX: fly -> attack when Lara is ahead and close, otherwise glide
+            return birdCanAttack() ? info.attack : info.run;
+        if (state == info.run)
+            return birdCanAttack() ? info.attack : state;
         return stepTo(info.walk);
+    }
+
+    // TRX bird.c: it dives when Lara is ahead and within half a block on the ground plane (it flies above her,
+    // so the walkers' height test never let it attack), and hurts her (20) when its beak touches her
+    bool birdCanAttack() {
+        if (!target || target->health <= 0.0f || !targetInView)
+            return false;
+        vec3 d = target->pos - pos;
+        return d.x * d.x + d.z * d.z < 512.0f * 512.0f;
+    }
+
+    void birdAttack() {
+        if (attackDone || !target || target->health <= 0.0f)
+            return;
+        int joint = getEntity().type == TR::Entity::ENEMY_CROW ? 14 : 6; // TRX bite meshes
+        if (!getModel() || joint >= getModel()->mCount)
+            joint = 0;
+        Box box = target->getBoundingBox();
+        box.min -= vec3(128.0f);
+        box.max += vec3(128.0f);
+        if (!box.contains(getJoint(joint).pos))
+            return;
+        attackDone = true;
+        bite(-1, vec3(0.0f), info.damage);
+        game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), getJoint(joint).pos);
     }
 
     virtual int getStateDeath() {
@@ -4020,13 +4051,28 @@ struct EnemyTR2Bird : EnemyTR2 {
     }
 
     virtual void updatePosition() {
-        turn(state == info.walk || isAttacking(), HUMAN_TURN_FAST);
-
         if (!target)
             target = (Character*)game->getLara(pos);
 
-        if (health > 0.0f && state != info.stop)
-            lift(waypoint.y - TR2_FLY_HEIGHT - pos.y, TR2_LIFT_SPEED);
+        // a flyer heads straight for Lara once she is near (TRX flyer LOT: every box is in reach, so the path
+        // ends at her); the walkers' box route sent it thousands of units off, down to the valley floor
+        if (target && target->health > 0.0f && health > 0.0f && mood != MOOD_SLEEP) {
+            vec3 d = target->pos - pos;
+            if (d.x * d.x + d.z * d.z < 8192.0f * 8192.0f)
+                waypoint = target->pos;
+        }
+
+        turn(state == info.walk || state == info.run || isAttacking(), HUMAN_TURN_FAST);
+
+        if (health > 0.0f && state != info.stop) {
+            float y = waypoint.y - TR2_FLY_HEIGHT;
+            if (target && target->health > 0.0f) { // close to Lara it comes down to her chest to peck (TRX flyer LOT: the target's height)
+                vec3 d = target->pos - pos;
+                if (d.x * d.x + d.z * d.z < 2048.0f * 2048.0f)
+                    y = target->pos.y - 512.0f;
+            }
+            lift(y - pos.y, TR2_LIFT_SPEED);
+        }
 
         Enemy::updatePosition();
     }
