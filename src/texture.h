@@ -144,8 +144,12 @@ struct Texture : GAPI::Texture {
 
         init(data);
 
-        if (mipmaps && width > Core::support.texMinSize && height > Core::support.texMinSize)
+        if (mipmaps && width > Core::support.texMinSize && height > Core::support.texMinSize) {
+        #ifdef __AMIGA_OGLES2__
+            if (!generateMipMapCPU(data))
+        #endif
             generateMipMap();
+        }
     }
 
     virtual ~Texture() {

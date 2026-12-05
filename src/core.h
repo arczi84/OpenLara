@@ -1089,6 +1089,7 @@ namespace Core {
         settings.detail.fog          = true;
         settings.detail.displaymode  = Settings::DisplayMode::DM_WINDOWED;
 #ifdef AMIGA_PORT
+        settings.detail.displaymode  = Settings::DisplayMode::DM_FULLSCREEN; // no settings file yet (beta 12)
         settings.resolution          = Settings::AMIGA_RES_640_480;
 #endif
 #ifdef __AMIGA_OGLES2__

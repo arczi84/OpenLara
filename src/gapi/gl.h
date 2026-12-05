@@ -1154,6 +1154,49 @@ namespace GAPI {
             return desc;
         }
 
+    #ifdef __AMIGA_OGLES2__
+        // The PiStorm's ogles2.library made broken mip levels for bright texels: snow and ice
+        // (Tibetan Foothills) turned black with distance while near they looked right.
+        // Build the chain here with a plain 2x2 box filter and upload every level.
+        bool generateMipMapCPU(const void *data) {
+            if (!data || fmt != FMT_RGBA || (opt & (OPT_VOLUME | OPT_CUBEMAP)) || target != GL_TEXTURE_2D)
+                return false;
+            if (width != origWidth || height != origHeight)
+                return false;
+
+            int w = width, h = height;
+            uint8 *src = (uint8*)data;
+            uint8 *buf = new uint8[max(w / 2, 1) * max(h / 2, 1) * 4 * 2];
+            uint8 *dst = buf;
+            uint8 *alt = buf + max(w / 2, 1) * max(h / 2, 1) * 4;
+
+            bind(0);
+            int level = 0;
+            while (w > 1 || h > 1) {
+                int nw = max(w / 2, 1), nh = max(h / 2, 1);
+                for (int y = 0; y < nh; y++) {
+                    const uint8 *r0 = src + (y * 2) * w * 4;
+                    const uint8 *r1 = src + min(y * 2 + 1, h - 1) * w * 4;
+                    uint8 *d = dst + y * nw * 4;
+                    for (int x = 0; x < nw; x++) {
+                        int x0 = x * 2 * 4, x1 = min(x * 2 + 1, w - 1) * 4;
+                        for (int c = 0; c < 4; c++) {
+                            d[x * 4 + c] = uint8((int(r0[x0 + c]) + int(r0[x1 + c]) + int(r1[x0 + c]) + int(r1[x1 + c]) + 2) >> 2);
+                        }
+                    }
+                }
+                level++;
+                glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, nw, nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+                w = nw;
+                h = nh;
+                src = dst;
+                swap(dst, alt);
+            }
+            delete[] buf;
+            return true;
+        }
+    #endif
+
         void generateMipMap() {
             bind(0);
 #ifndef FFP

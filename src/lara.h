@@ -387,6 +387,8 @@ struct Lara : Character {
 
     bool        dozy;
     int         ladderPhase;
+    vec3        ladderSidePos; // last spot of a sideways climb where the wall still went on
+    bool        ladderSideStop; // the wall ended beside her: the step ends there
     ZiplineHandle *zipline;
     float       ziplineSpeed;
     Controller *detonator;
@@ -583,6 +585,8 @@ struct Lara : Character {
     } *braid[2];
 
     Lara(IGame *game, int entity) : Character(game, entity, LARA_MAX_HEALTH), wpnCurrent(TR::Entity::NONE), wpnNext(TR::Entity::NONE) {
+        ladderSidePos = vec3(0.0f);
+        ladderSideStop = false;
         ladderPhase = -1;
         vehicle     = NULL;
         vehicleRestore = false;
@@ -3739,24 +3743,91 @@ struct Lara : Character {
         return ladderColumn(p).floor >= y + 256.0f && ladderGrip(y - 512.0f) && ladderFeet(y + 256.0f);
     }
 
-    bool ladderCanSide(float side) {
+    // TRX M_TestClimbPos (TR2 LaraTestClimbPos): the room shape at Lara's hands, right units to her right
+    // 1: the wall goes on, -1: only the hands hold (hang), 0: no wall to climb
+    int ladderTestPos(float right) {
+        #define CLIMB_NO_HEIGHT -32512.0f
+        #define CLIMB_SHIFT     70.0f
+        #define CLIMB_HANG      900.0f
+        #define CLIMB_HEIGHT    512.0f
+        int   q = angleQuadrant(angle.y, 0.25f);
+        vec3  f = (q == 0) ? vec3(0.0f, 0.0f, 1.0f) : (q == 1) ? vec3(1.0f, 0.0f, 0.0f) : (q == 2) ? vec3(0.0f, 0.0f, -1.0f) : vec3(-1.0f, 0.0f, 0.0f);
+        vec3  r = vec3(f.z, 0.0f, -f.x);
+        float y = pos.y - CLIMB_HEIGHT;
+        float shift = 0.0f;
+        bool  hang  = true;
+
+        if (!(ladderMask(pos) & (1 << q)))
+            return 0;
+
+        vec3 p = pos + f * (LARA_RADIUS - 1.0f) + r * right; // TR aligns Lara to (wall - 1) - LARA_RAD
+        p.y = y - 128.0f;
+        TR::Level::FloorInfo info = ladderColumn(p);
+        float height = info.floor;
+        if (height == CLIMB_NO_HEIGHT)
+            return 0;
+        height -= y + CLIMB_HEIGHT + 128.0f;
+        if (height < -CLIMB_SHIFT) return 0;
+        if (height < 0.0f) shift = height;
+        float ceiling = info.ceiling - y;
+        if (ceiling > CLIMB_SHIFT) return 0;
+        if (ceiling > 0.0f) {
+            if (shift != 0.0f) return 0;
+            shift = ceiling;
+        }
+        if (CLIMB_HEIGHT + height < CLIMB_HANG)
+            hang = false;
+
+        vec3 p2 = p + f * 2.0f; // M_CLIMB_HANG_SHIFT
+        p2.y = y;
+        info   = ladderColumn(p2);
+        height = info.floor;
+        if (height != CLIMB_NO_HEIGHT)
+            height -= y;
+
+        if (height > CLIMB_SHIFT) {
+            ceiling = info.ceiling - y;
+            if (ceiling >= CLIMB_HEIGHT) return 1;
+            if (ceiling > CLIMB_HEIGHT - CLIMB_SHIFT) return (shift > 0.0f) ? (hang ? -1 : 0) : 1;
+            if (ceiling > 0.0f) return hang ? -1 : 0;
+            if (ceiling > -CLIMB_SHIFT && hang && shift <= 0.0f) return -1;
+            return 0;
+        }
+
+        if (height > 0.0f) {
+            if (shift < 0.0f) return 0;
+            if (height > shift) shift = height;
+        }
+
+        p2.y = y + CLIMB_HEIGHT;
+        ceiling = ladderColumn(p2).ceiling;
+        if (ceiling == CLIMB_NO_HEIGHT) return 1;
+        ceiling -= y;
+        if (ceiling <= height) return 1;
+        if (ceiling >= CLIMB_HEIGHT) return 1;
+        if (ceiling > CLIMB_HEIGHT - CLIMB_SHIFT) return (shift > 0.0f) ? (hang ? -1 : 0) : 1;
+        return hang ? -1 : 0;
+        #undef CLIMB_NO_HEIGHT
+        #undef CLIMB_SHIFT
+        #undef CLIMB_HANG
+        #undef CLIMB_HEIGHT
+    }
+
+    // 1: can climb sideways, -1: only by the hands (hang), 0: no
+    int ladderCanSide(float side) {
         vec3  dir = getDir();
         float d   = side * (LADDER_STEP + LADDER_HAND_OFFSET);
         vec3  p   = pos + vec3(dir.z, 0.0f, -dir.x) * d;
         p.y = pos.y - 512.0f;
         TR::Level::FloorInfo info = ladderColumn(p);
         if (info.floor < pos.y || info.ceiling > pos.y - LARA_HEIGHT)
-            return false;
+            return 0;
         if (ladderWall(p.y, d))
-            return true;
-        // TR2 M_SideLadder tests the room shape, not the climb flags, but only while Lara's own sector has the
-        // flag (TRX climb_status): beside the wall there may be an opening with a floor just below Lara's feet
-        // (Diving Area, the passage at the top of the long ladder); she climbs over its edge and drops onto that
-        // floor when she lets go. Once she is over it she stops: she went on climbing into the passage and
-        // hung there in the air (Tibetan Foothills, beside the ice wall)
-        if (!(ladderMask(pos) & (1 << angleQuadrant(angle.y, 0.25f))))
-            return false;
-        return info.floor - pos.y <= 512.0f;
+            return 1;
+        // no flagged wall there: TR2 M_SideLadder tests the room shape at the hands, while Lara's own sector
+        // has the flag (TRX climb_status). An opening beside the wall stops her (Tibetan Foothills: she climbed
+        // into the doorway beside the ice wall); only a ledge at her hands lets her go on by them
+        return ladderTestPos(side > 0.0f ? (LARA_RADIUS + 120.0f) : -(LARA_RADIUS + 80.0f));
     }
 
     // TR2 tests the wall over Lara's whole body: the feet need it too (LaraTestClimbPos)
@@ -3824,6 +3895,7 @@ struct Lara : Character {
 
         if (animation.index == ANIM_LADDER_STAND) {
             ladderPhase = -1;
+            ladderSideStop = false;
             float y = ladderSnap(pos.y);
             pos.y += clamp(y - pos.y, -4.0f, 4.0f);
 
@@ -3839,8 +3911,14 @@ struct Lara : Character {
 
             if (input & JUMP)
                 return STATE_BACK_JUMP;
-            if ((input & LEFT)  && ladderCanSide(-1.0f)) return STATE_CLIMB_LEFT;
-            if ((input & RIGHT) && ladderCanSide( 1.0f)) return STATE_CLIMB_RIGHT;
+            if (input & (LEFT | RIGHT)) {
+                int side = ladderCanSide((input & LEFT) ? -1.0f : 1.0f);
+                if (side > 0) {
+                    ladderSidePos = pos;
+                    return (input & LEFT) ? STATE_CLIMB_LEFT : STATE_CLIMB_RIGHT;
+                }
+                if (side < 0 && ladderGrip(pos.y - 768.0f)) return ladderToHang();
+            }
             if (input & FORTH) {
                 if (ladderCanUp(pos.y)) return STATE_CLIMB_UP;
                 if (ladderCanExit()) {
@@ -3858,10 +3936,28 @@ struct Lara : Character {
             if (!ladderFeet(pos.y) && ladderGrip(pos.y - 768.0f))
                 return ladderToHang();
         }
-        if (state == STATE_CLIMB_LEFT)
-            return ((input & LEFT)  && ladderCanSide(-1.0f)) ? state : int(STATE_CLIMB_START);
-        if (state == STATE_CLIMB_RIGHT)
-            return ((input & RIGHT) && ladderCanSide( 1.0f)) ? state : int(STATE_CLIMB_START);
+        if (state == STATE_CLIMB_LEFT || state == STATE_CLIMB_RIGHT) {
+            int key  = (state == STATE_CLIMB_LEFT) ? LEFT : RIGHT;
+            int side = (input & key) ? ladderCanSide((state == STATE_CLIMB_LEFT) ? -1.0f : 1.0f) : 0;
+            if (ladderSideStop) { // finishing the step in place
+                pos.x = ladderSidePos.x;
+                pos.z = ladderSidePos.z;
+                return STATE_CLIMB_START;
+            }
+            if (side > 0) {
+                ladderSidePos = pos;
+                return state;
+            }
+            if (side < 0 && ladderGrip(pos.y - 768.0f)) return ladderToHang();
+            if ((input & key) && (ladderSidePos - pos).length2() < 512.0f * 512.0f) {
+                // the wall ends beside her: stay where it still held her, like TRX (pos = coll->old);
+                // finishing the step left her hand and foot hanging over the doorway
+                ladderSideStop = true;
+                pos.x = ladderSidePos.x;
+                pos.z = ladderSidePos.z;
+            }
+            return STATE_CLIMB_START;
+        }
 
         // a cycle holds two steps and can stop at its start or middle
         if (animation.index == ANIM_LADDER_UP || animation.index == ANIM_LADDER_DOWN) {

@@ -1741,15 +1741,24 @@ struct BreakableWindow : Controller {
         return !smashed;
     }
 
+    // TRX smashable.c: mesh 0 is the whole pane, the other meshes are its
+    // pieces; they fly apart (Item_Shatter), mesh 8 (the frame) stays
     void smash() {
         if (smashed) return;
         smashed = true;
         layers[0].mask = 0xFFFFFFFE;
-        deactivate(true);
+        explode(~((1 << 0) | (1 << 8)), 0.0f);
+        activate();
     }
 
     virtual void update() {
-        if (smashed) return;
+        if (smashed) {
+            if (explodeMask)
+                updateExplosion();
+            else
+                deactivate(true);
+            return;
+        }
         if (getEntity().type == TR::Entity::WINDOW_2) { // TRX smashable.c M_Control2: brittle ice crumbles once its trigger fires
             smash();
             return;
@@ -1762,7 +1771,7 @@ struct BreakableWindow : Controller {
         box.expand(vec3(160.0f, 0.0f, 160.0f));
         box.max.y += 768.0f;
         vec3 p = (lara->pos - vec3(0.0f, 128.0f, 0.0f) - pos).rotateY(angle.y);
-        if (box.contains(p) && fabsf(v.x * n.x + v.z * n.z) >= WINDOW_SMASH_SPEED * 0.5f)
+        if (box.contains(p) && fabsf(v.x * n.x + v.z * n.z) >= WINDOW_SMASH_SPEED) // TRX smashable.c M_Control1: speed along the facing >= 50, a running jump is slower
             smash();
     }
 };

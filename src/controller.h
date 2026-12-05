@@ -177,6 +177,17 @@ struct Controller {
 
         specular   = 0.0f;
         intensity  = e.intensity == -1 ? -1.0f : intensityf(e.intensity);
+        // TR2 (TRX lights/tr12.c M_CalculateStaticMeshLight): an item's shade is an adder on the vertex
+        // shades of its mesh (shade - 0x1000), not the whole shade; the brittle ice wall (7936) came out black
+        if (e.intensity >= 0 && (level->version & TR::VER_TR2) && m && m->mCount) {
+            const TR::Mesh &ms = level->meshes[level->meshOffsets[m->mStart]];
+            if (ms.vCount && ms.vertices[0].coord.w != 0x1FFF) { // 0x1FFF marks a mesh lit by normals
+                int sum = 0;
+                for (int i = 0; i < ms.vCount; i++)
+                    sum += ms.vertices[i].coord.w;
+                intensity = intensityf(uint16(clamp(sum / ms.vCount + e.intensity - 0x1000, 0, 0x1FFF)));
+            }
+        }
         timer      = 0.0f;
         ambient[0] = ambient[1] = ambient[2] = ambient[3] = ambient[4] = ambient[5] = vec4(intensityf(getRoom().ambient));
         targetLight = NULL;
@@ -1291,7 +1302,9 @@ struct Controller {
 
                 if (explode) {
                     explodeMask &= ~(1 << i);
-                    game->addEntity(TR::Entity::EXPLOSION, part.roomIndex, p);
+                    TR::Entity::Type t = getEntity().type;
+                    if (t != TR::Entity::WINDOW_1 && t != TR::Entity::WINDOW_2) // window shards just vanish (TRX GIB_DEBRIS-less shatter)
+                        game->addEntity(TR::Entity::EXPLOSION, part.roomIndex, p);
                 }
             }
 
